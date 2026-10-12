@@ -47,6 +47,8 @@ const TRENDS = [['contre', 'Contre-tendance'], ['neutre', 'Tendance neutre'], ['
 const TREND_L = Object.fromEntries(TRENDS);
 const EMOTIONS = ['Calme', 'Confiant', 'Impatient', 'Stressé', 'FOMO', 'Frustré'];
 const COMPS = ['Championnat', 'Tournoi', 'Entraînement'];
+const ASSETS = { MNQ: { name: 'Micro Nasdaq 100', pt: 2 }, MES: { name: 'Micro S&P 500', pt: 5 }, MYM: { name: 'Micro Dow Jones', pt: 0.5 } };
+const assetOf = (t) => (ASSETS[t.asset] ? t.asset : 'MNQ');
 const SCORES = ['3-0', '3-1', '3-2', '2-3', '1-3', '0-3'];
 
 function defaultConfig() {
@@ -340,9 +342,52 @@ function autoTasks() {
     const id = 'dv-' + Math.floor(e.start / 60000);
     if (S.tasks[id]) return;
     const due = iso(addDays(new Date(e.start), -2));
-    put('tasks', id, { title: `Réviser : ${examSubject(e)}`, activityId: 'revis', due: due < iso(new Date()) ? iso(new Date()) : due, priority: 'haute', done: false, auto: true,
+    const d2 = due < iso(new Date()) ? iso(new Date()) : due;
+    putTask(id, { title: `Réviser : ${examSubject(e)}`, activityId: 'revis', due: d2, remindAt: `${d2}T18:00`, priority: 'haute', done: false, auto: true,
       note: `Devoir le ${fmtD(new Date(e.start), { weekday: 'long', day: 'numeric', month: 'long' })} à ${hm(e.start)}` });
   });
+}
+
+/* =========================================================
+   Rappels (notifications envoyées par Supabase, voir setup-2.sql)
+   ========================================================= */
+const fmtWhen = (v) => { const d = new Date(v); if (isNaN(d)) return ''; const days = daysUntil(iso(d)); return (days === 0 ? 'aujourd’hui' : days === 1 ? 'demain' : fmtD(d, { weekday: 'short', day: 'numeric', month: 'short' })) + ' ' + hm(d); };
+async function syncReminder(id, t) {
+  if (!sb || !user) return;
+  const when = t && t.remindAt ? new Date(t.remindAt) : null;
+  const active = t && !t.done && !t.hidden && when && !isNaN(when) && when.getTime() > Date.now() - 60000;
+  const res = active
+    ? await sb.from('reminders').upsert({ user_id: user.id, task_id: id, title: t.title, sent_at: null, remind_at: when.toISOString(),
+        body: [t.due ? 'Échéance : ' + fmtD(parseIso(t.due), { weekday: 'long', day: 'numeric', month: 'long' }) : '', t.note || ''].filter(Boolean).join(' · ') })
+    : await sb.from('reminders').delete().match({ user_id: user.id, task_id: id });
+  if (res.error) toast('Rappel non enregistré : ' + res.error.message);
+}
+function putTask(id, t) { put('tasks', id, t); syncReminder(id, t); }
+const b64u = (s) => { const p = '='.repeat((4 - (s.length % 4)) % 4), b = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+async function enablePush() {
+  if (!sb || !user) { toast('Connecte-toi d’abord.'); return; }
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    toast(isIOS() && !isStandalone() ? 'Sur iPhone, ouvre l’appli depuis son icône de l’écran d’accueil pour activer les notifications.' : 'Ce navigateur ne gère pas les notifications.');
+    return;
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast('Notifications refusées : autorise-les dans les réglages de l’appareil.'); render(); return; }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(APP.vapidPublicKey) });
+    const j = sub.toJSON();
+    const { error } = await sb.from('push_subs').upsert({ endpoint: j.endpoint, user_id: user.id, p256dh: j.keys.p256dh, auth: j.keys.auth, ua: navigator.userAgent.slice(0, 200) });
+    if (error) throw error;
+    lsSet('push', '1'); toast('Notifications activées sur cet appareil.');
+  } catch (e) { toast('Activation impossible : ' + (e.message || e)); }
+  render();
+}
+async function testPush() {
+  const { error } = await sb.from('reminders').upsert({ user_id: user.id, task_id: 'test-' + Date.now(), title: 'Test de notification', body: 'Si tu lis ceci, tes rappels fonctionnent.', remind_at: new Date().toISOString(), sent_at: null });
+  toast(error ? 'Test impossible : ' + error.message : 'Notification de test envoyée : elle arrive dans la minute.');
 }
 
 /* =========================================================
@@ -480,7 +525,7 @@ function myPoints() { const h = (cfg().ping || {}).history || []; return h.lengt
    ========================================================= */
 let tab = lsGet('tab') || 'jour';
 const sub = { trading: lsGet('sub-trading') || 'journal', muscu: 'seance', ping: 'matchs', etudes: 'taches', plus: new Date().getDay() === 0 ? 'revue' : 'bilan' };
-let weekOffset = 0, period = 'all', fTrend = '', fOrder = '', fSource = '', progEx = null, showDone = false, reviewOffset = new Date().getDay() === 0 ? 0 : -1;
+let weekOffset = 0, period = 'all', fTrend = '', fOrder = '', fSource = '', fAsset = '', progEx = null, showDone = false, reviewOffset = new Date().getDay() === 0 ? 0 : -1;
 let pendingRender = false, renderQueued = false, localDraft = null, rest = null;
 const charts = {};
 
@@ -539,7 +584,7 @@ function taskRow(t) {
   return `<div class="item ${t.done ? 'done' : ''}">
     <button class="check ${t.done ? 'on' : ''}" data-a="task-toggle" data-id="${t.id}" aria-label="Terminer">✓</button>
     ${a ? `<span class="dot" style="background:${a.color}" title="${esc(a.name)}"></span>` : ''}
-    <span class="t grow">${t.priority === 'haute' ? '<b class="neg-t">! </b>' : ''}${esc(t.title)}${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ''}</span>${due}
+    <span class="t grow task-open" data-a="task-edit" data-id="${t.id}">${t.priority === 'haute' ? '<b class="neg-t">! </b>' : ''}${esc(t.title)}${t.note ? `<div class="small muted">${esc(t.note)}</div>` : ''}${t.remindAt && !t.done && new Date(t.remindAt) > Date.now() ? `<div class="small" style="color:var(--accent)">Rappel ${fmtWhen(t.remindAt)}</div>` : ''}</span>${due}
     <button class="icon-btn" data-a="task-del" data-id="${t.id}" aria-label="Supprimer">✕</button></div>`;
 }
 function examsList(days) {
@@ -567,7 +612,7 @@ function vJour() {
   <div class="grid">
     <section class="panel"><div class="panel-h"><h2>Programme du jour</h2><span class="small muted">${fmtH(doneMin)} de perso cochées</span></div>
       ${items.length ? items.map((i) => agRow(i, now)).join('') : '<p class="empty">Rien de prévu aujourd’hui.</p>'}</section>
-    <section class="panel"><div class="panel-h"><h2>Trading du jour · MNQ</h2><span class="chip ${limitHit ? 'neg' : 'pos'}">${limitHit ? 'Limite atteinte' : 'Dans les règles'}</span></div>
+    <section class="panel"><div class="panel-h"><h2>Trading du jour</h2><span class="chip ${limitHit ? 'neg' : 'pos'}">${limitHit ? 'Limite atteinte' : 'Dans les règles'}</span></div>
       <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
         <div class="kpi"><div class="k">Trades</div><div class="v">${tr.length}<span class="small muted"> / ${R.maxTrades}</span></div></div>
         <div class="kpi"><div class="k">Résultat</div><div class="v ${rCls(rDay)}">${fmtR(rDay)}</div></div>
@@ -629,12 +674,12 @@ function vSemaine() {
 /* ---------- Trading ---------- */
 function vTrading() {
   const s = sub.trading;
-  return `${hero('Journal de trading · MNQ (Micro Nasdaq futures)', s === 'journal' ? 'Mes trades' : 'Mes statistiques', `<div class="row">${seg2('trading', s, [['journal', 'Journal'], ['stats', 'Statistiques']])}<button class="btn primary" data-a="tf-new">+ Nouveau trade</button></div>`)}
+  return `${hero('Journal de trading · Futures micro (MNQ, MES, MYM)', s === 'journal' ? 'Mes trades' : 'Mes statistiques', `<div class="row">${seg2('trading', s, [['journal', 'Journal'], ['stats', 'Statistiques']])}<button class="btn primary" data-a="tf-new">+ Nouveau trade</button></div>`)}
     ${s === 'journal' ? vJournal() : vStats()}`;
 }
 function tradeRow(t) {
   const sc = t.planScore;
-  return `<button class="trow" data-a="tf-open" data-id="${t.id}"><span class="mono small muted">${t.time}</span><span class="chip">${t.order === 'Long' ? '↑ Long' : '↓ Short'}</span>${t.source === 'backtest' ? '<span class="chip warn">Backtest</span>' : ''}
+  return `<button class="trow" data-a="tf-open" data-id="${t.id}"><span class="mono small muted">${t.time}</span><span class="chip mono">${assetOf(t)}</span><span class="chip">${t.order === 'Long' ? '↑ Long' : '↓ Short'}</span>${(t.photos || []).length ? `<span class="chip" title="Photos">${t.photos.length} photo${t.photos.length > 1 ? 's' : ''}</span>` : ''}${t.source === 'backtest' ? '<span class="chip warn">Backtest</span>' : ''}
     <span class="grow">${esc(TREND_L[t.trend] || '–')}${t.emotion ? `<span class="muted small"> · ${esc(t.emotion)}</span>` : ''}</span>
     ${sc == null ? '' : `<span class="chip ${sc === 1 ? 'pos' : sc >= 0.7 ? 'warn' : 'neg'}">plan ${pct(sc)}</span>`}<span class="r ${rCls(t.rr)}">${fmtR(t.rr)}</span></button>`;
 }
@@ -684,6 +729,7 @@ function vStats() {
   if (fTrend) list = list.filter((t) => t.trend === fTrend);
   if (fOrder) list = list.filter((t) => t.order === fOrder);
   if (fSource) list = list.filter((t) => (t.source || 'reel') === fSource);
+  if (fAsset) list = list.filter((t) => assetOf(t) === fAsset);
   const st = tstats(list);
   const pChip = (v, l) => `<button class="chip ${period === v ? 'on' : ''}" data-a="st-period" data-v="${v}">${l}</button>`;
   const qRows = cfg().questions.map((q) => {
@@ -696,7 +742,8 @@ function vStats() {
     <div class="chips">${pChip('all', 'Tout')}${pChip('90', '3 mois')}${pChip('30', '30 jours')}${pChip('month', 'Ce mois-ci')}</div>
     <div class="row"><select id="f-trend" style="width:auto"><option value="">Toutes tendances</option>${TRENDS.map(([v, l]) => `<option value="${v}" ${fTrend === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <select id="f-order" style="width:auto"><option value="">Long + Short</option><option value="Long" ${fOrder === 'Long' ? 'selected' : ''}>Long</option><option value="Short" ${fOrder === 'Short' ? 'selected' : ''}>Short</option></select>
-    <select id="f-source" style="width:auto"><option value="">Réel + backtest</option><option value="reel" ${fSource === 'reel' ? 'selected' : ''}>Réel</option><option value="backtest" ${fSource === 'backtest' ? 'selected' : ''}>Backtest</option></select></div></div>
+    <select id="f-source" style="width:auto"><option value="">Réel + backtest</option><option value="reel" ${fSource === 'reel' ? 'selected' : ''}>Réel</option><option value="backtest" ${fSource === 'backtest' ? 'selected' : ''}>Backtest</option></select>
+    <select id="f-asset" style="width:auto"><option value="">Tous les actifs</option>${Object.keys(ASSETS).map((k) => `<option value="${k}" ${fAsset === k ? 'selected' : ''}>${k}</option>`).join('')}</select></div></div>
   ${!list.length ? '<section class="panel"><p class="empty">Aucun trade avec ces filtres.</p></section>' : `<div class="stack">
     <div class="kpis">
       <div class="kpi"><div class="k">Trades</div><div class="v">${st.n}</div><div class="d">${st.wins} G · ${st.losses} P · ${st.be} BE</div></div>
@@ -711,6 +758,7 @@ function vStats() {
     <section class="panel"><h2 style="margin-bottom:4px">Ce que disent tes trades</h2>${insights(list)}</section>
     <div class="grid">
       ${breakdown('Par tendance', groupBy(list, (t) => TREND_L[t.trend], TRENDS.map((x) => x[1])))}
+      ${breakdown('Par actif', groupBy(list, assetOf, Object.keys(ASSETS)))}
       ${breakdown('Réel ou backtest', groupBy(list, (t) => (t.source === 'backtest' ? 'Backtest' : 'Réel'), ['Réel', 'Backtest']))}
       ${breakdown('Par ordre', groupBy(list, (t) => t.order, ['Long', 'Short']))}
       ${breakdown('Par heure d’entrée', groupBy([...list].sort((a, b) => a.time.localeCompare(b.time)), (t) => t.time.slice(0, 2) + 'h'))}
@@ -916,8 +964,26 @@ function vTaches() {
       <label>Intitulé<input id="t-title" placeholder="ex : Dossier d’analyse financière, oral d’espagnol…"></label>
       <div class="f3"><label>Activité<select id="t-act"><option value="">Aucune</option>${actOptions('')}</select></label><label>Échéance<input id="t-due" type="date"></label>
       <label>Priorité<select id="t-prio"><option value="normale">Normale</option><option value="haute">Haute</option></select></label></div>
+      ${remindField('t-remind', '')}
       <div><button class="btn primary" data-a="task-add">Ajouter la tâche</button></div></div></section></div>`;
 }
+function remindField(id, value) {
+  const on = lsGet('push') === '1' && 'Notification' in window && Notification.permission === 'granted';
+  return `<div><label>Me le rappeler (notification)<input id="${id}" type="datetime-local" value="${esc(value || '')}"></label>
+    <div class="chips" style="margin-top:6px"><button class="chip" data-a="remind-preset" data-for="${id}" data-v="soir">Ce soir 20h</button><button class="chip" data-a="remind-preset" data-for="${id}" data-v="demain">Demain 8h</button><button class="chip" data-a="remind-preset" data-for="${id}" data-v="h1">Dans 1 h</button><button class="chip" data-a="remind-preset" data-for="${id}" data-v="">Aucun</button></div>
+    ${on ? '' : '<p class="small muted" style="margin:6px 0 0">Active les notifications sur cet appareil : Plus → Réglages → Notifications.</p>'}</div>`;
+}
+function openTask(id) {
+  const t = S.tasks[id]; if (!t) return;
+  sheet = { kind: 'task', id };
+  openSheet(`<h3>Modifier la tâche</h3><div class="stack" style="gap:10px;margin-top:10px">
+    <label>Intitulé<input id="te-title" value="${esc(t.title)}"></label>
+    <div class="f3"><label>Activité<select id="te-act"><option value="">Aucune</option>${actOptions(t.activityId)}</select></label><label>Échéance<input id="te-due" type="date" value="${t.due || ''}"></label>
+    <label>Priorité<select id="te-prio"><option value="normale">Normale</option><option value="haute" ${t.priority === 'haute' ? 'selected' : ''}>Haute</option></select></label></div>
+    ${remindField('te-remind', t.remindAt)}</div>
+    <div class="sheet-actions"><button class="btn ghost-danger" data-a="task-del" data-id="${id}">Supprimer</button><span class="grow"></span><button class="btn" data-a="close">Annuler</button><button class="btn primary" data-a="task-save">Enregistrer</button></div>`);
+}
+
 function vNotes() {
   const c = cfg(), ueA = c.ues.map((u) => [u, ueAvg(u.id)]), valid = ueA.filter(([, a]) => a != null);
   const general = valid.length ? sum(valid.map(([, a]) => a)) / valid.length : null;
@@ -988,6 +1054,15 @@ function vBilan() {
       ${cfg().activities.map((a) => `<tr><td><span class="row"><span class="dot" style="background:${a.color}"></span>${esc(a.name)}</span></td>${hist.map((h) => `<td class="n">${h[a.id] ? fmtH(h[a.id]) : '–'}</td>`).join('')}<td class="n muted">${a.target ? num(a.target, 1) + 'h' : '–'}</td></tr>`).join('')}
       <tr><td><b>Total</b></td>${hist.map((h) => `<td class="n"><b>${fmtH(sum(Object.values(h)))}</b></td>`).join('')}<td></td></tr></table></div></section></div>`;
 }
+function pushPanel() {
+  if (!sb) return '<p class="small muted">Les notifications nécessitent la synchronisation.</p>';
+  const supported = 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
+  if (!supported) return `<p class="small muted">${isIOS() && !isStandalone() ? 'Sur iPhone, ouvre l’appli depuis son icône de l’écran d’accueil (pas depuis Safari) pour activer les notifications.' : 'Ce navigateur ne gère pas les notifications.'}</p>`;
+  const perm = Notification.permission, on = perm === 'granted' && lsGet('push') === '1';
+  return `<p class="small muted">Reçois une notification à l’heure du rappel de chaque tâche, et la veille de chaque devoir à 18h. À activer sur chaque appareil (téléphone et ordinateur).</p>
+    ${on ? '<div class="ok-box">Notifications activées sur cet appareil.</div>' : perm === 'denied' ? '<div class="warn-box">Notifications bloquées : autorise-les dans les réglages de l’appareil (iPhone : Réglages → Notifications → Organisation).</div>' : ''}
+    <div class="row" style="margin-top:8px">${on ? '' : '<button class="btn primary" data-a="push-enable">Activer sur cet appareil</button>'}${on ? '<button class="btn" data-a="push-test">Envoyer une notification de test</button>' : ''}</div>`;
+}
 function vReglages() {
   const c = cfg(), info = edtInfo(), theme = lsGet('theme') || 'auto';
   return `<div class="grid">
@@ -996,6 +1071,7 @@ function vReglages() {
       <p class="small muted">${sb ? 'Ton emploi du temps se recharge tout seul toutes les 6 heures depuis UPPlanning.' : 'Active la synchronisation pour la mise à jour automatique, ou importe un fichier .ics.'}</p>
       <div class="row" style="margin:10px 0">${sb ? '<button class="btn primary" data-a="edt-refresh">Mettre à jour maintenant</button>' : ''}<button class="btn" data-a="ics-import">Importer un fichier .ics</button></div>
       <label>Masquer les cours contenant (séparés par des virgules)<input data-cfg="edtHide" value="${esc(c.edtHide)}" placeholder="ex : Allemand, Italien, TPA"></label></section>
+    <section class="panel"><h2>Notifications</h2>${pushPanel()}</section>
     <section class="panel"><h2>Apparence</h2><div class="seg" style="margin-top:8px">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button class="${theme === v ? 'on' : ''}" data-a="theme-set" data-v="${v}">${l}</button>`).join('')}</div></section>
     <section class="panel"><h2>Règles de trading</h2><p class="small muted">Utilisées pour t’alerter quand tu enregistres un trade réel.</p>
       <div class="f2"><label>Trades max / jour<input type="number" min="1" data-cfg="rules.maxTrades" value="${c.rules.maxTrades}"></label><label>Perte max / jour (R)<input type="number" min="0.5" step="0.5" data-cfg="rules.maxLossR" value="${c.rules.maxLossR}"></label>
@@ -1017,7 +1093,10 @@ function vReglages() {
    ========================================================= */
 let sheet = null, confirmFn = null;
 function openSheet(html) { $('#sheet').innerHTML = html; $('#sheet-wrap').hidden = false; }
-function closeSheet() { $('#sheet-wrap').hidden = true; $('#sheet').innerHTML = ''; sheet = null; confirmFn = null; }
+function closeSheet() {
+  if (sheet && sheet.kind === 'trade' && !sheet.saved && (sheet.uploaded || []).length && sb) sb.storage.from(PHOTO_BUCKET).remove(sheet.uploaded);
+  $('#sheet-wrap').hidden = true; $('#sheet').innerHTML = ''; sheet = null; confirmFn = null;
+}
 function askConfirm(msg, yes, fn) {
   sheet = null; confirmFn = fn;
   openSheet(`<h3>${esc(msg)}</h3><div class="sheet-actions"><span class="grow"></span><button class="btn" data-a="close">Annuler</button><button class="btn danger-solid" data-a="confirm-yes">${esc(yes)}</button></div>`);
@@ -1038,10 +1117,10 @@ function openBlock(id, day) {
 }
 
 /* ---- Trade ---- */
-const newTrade = () => ({ date: iso(new Date()), time: hm(Date.now()), asset: 'MNQ', source: 'reel', order: '', trend: '', result: '', rr: '', contracts: '', points: '', answers: {}, emotion: '', note: '' });
+const newTrade = () => ({ date: iso(new Date()), time: hm(Date.now()), asset: cfg().lastAsset || 'MNQ', photos: [], source: 'reel', order: '', trend: '', result: '', rr: '', contracts: '', points: '', answers: {}, emotion: '', note: '' });
 function openTrade(id) {
   const t = id ? clone(S.trades[id]) : newTrade(); if (!t) return;
-  t.answers = t.answers || {}; t.source = t.source || 'reel';
+  t.answers = t.answers || {}; t.source = t.source || 'reel'; t.asset = assetOf(t); t.photos = t.photos || [];
   ['rr', 'contracts', 'points'].forEach((k) => { if (t[k] == null) t[k] = ''; });
   sheet = { kind: 'trade', step: 1, id: id || null, t, err: '' }; renderTrade();
 }
@@ -1052,9 +1131,10 @@ function readTrade() {
 }
 function pnlText(t) {
   const p = Math.abs(Number(t.points)), c = Number(t.contracts) || 1;
-  if (!p) return 'MNQ : 1 point = 2 $ par contrat.';
+  const pt = ASSETS[assetOf(t)].pt;
+  if (!p) return `${assetOf(t)} : 1 point = ${num(pt)} $ par contrat.`;
   const sign = t.result === 'Perte' ? -1 : t.result === 'BE' ? 0 : 1;
-  return `P&L estimé : ${sign < 0 ? '−' : sign > 0 ? '+' : ''}${num(sign === 0 ? 0 : p * 2 * c)} $ (${num(p)} pts × 2 $ × ${c} contrat${c > 1 ? 's' : ''})`;
+  return `P&L estimé : ${sign < 0 ? '−' : sign > 0 ? '+' : ''}${num(sign === 0 ? 0 : p * pt * c)} $ (${num(p)} pts × ${num(pt)} $ × ${c} contrat${c > 1 ? 's' : ''})`;
 }
 function tradeWarnings(t) {
   if (t.source === 'backtest') return '';
@@ -1069,7 +1149,8 @@ function renderTrade() {
   const seg = (k, opts, extra = '') => `<div class="seg ${extra}">${opts.map(([v, l]) => `<button type="button" class="${t[k] === v ? 'on' : ''}" data-a="tf-set" data-k="${k}" data-v="${v}">${l}</button>`).join('')}</div>`;
   const steps = `<div class="steps"><span class="${step === 1 ? 'on' : ''}">1 · Le trade</span><span class="${step === 2 ? 'on' : ''}">2 · Ton plan</span><span class="${step === 3 ? 'on' : ''}">3 · Bilan</span></div>`;
   if (step === 1) {
-    openSheet(`<div class="sheet-h"><h3>${sheet.id ? 'Modifier le trade' : 'Nouveau trade'}</h3><span class="chip mono">MNQ · Futures</span></div>${steps}
+    openSheet(`<div class="sheet-h"><h3>${sheet.id ? 'Modifier le trade' : 'Nouveau trade'}</h3><span class="chip mono">${assetOf(t)} · ${ASSETS[assetOf(t)].name}</span></div>${steps}
+      <div class="fl"><span class="lbl">Actif</span>${seg('asset', Object.keys(ASSETS).map((k) => [k, k]))}</div>
       <div class="fl"><span class="lbl">Type</span>${seg('source', [['reel', 'Trade réel'], ['backtest', 'Backtest']])}</div>
       <div class="f2"><label>Date<input id="tf-date" type="date" value="${t.date}"></label><label>Heure d’entrée<input id="tf-time" type="time" value="${t.time}"></label></div>
       <div class="fl"><span class="lbl">Ordre</span>${seg('order', [['Long', '↑ Long (achat)'], ['Short', '↓ Short (vente)']])}</div>
@@ -1078,7 +1159,10 @@ function renderTrade() {
       <div class="f3"><label>RR obtenu<input id="tf-rr" type="number" step="0.1" inputmode="decimal" value="${t.rr}" placeholder="ex : 2 ou -1"></label>
         <label>Contrats<input id="tf-contracts" type="number" min="1" inputmode="numeric" value="${t.contracts}" placeholder="1"></label>
         <label>Points<input id="tf-points" type="number" step="0.25" inputmode="decimal" value="${t.points}" placeholder="facultatif"></label></div>
-      <p class="small muted" id="tf-pnl">${pnlText(t)}</p>${tradeWarnings(t)}<p class="err">${esc(sheet.err)}</p>
+      <p class="small muted" id="tf-pnl">${pnlText(t)}</p>
+      <div class="fl"><span class="lbl">Photos du graphique</span>${photoStrip(t.photos, true)}
+        ${sb ? `<label class="btn sm" style="margin-top:8px">${sheet.uploading ? 'Envoi en cours…' : '+ Ajouter une photo'}<input type="file" id="tf-photo-input" accept="image/*" multiple hidden></label>` : '<p class="small muted">Les photos nécessitent la synchronisation.</p>'}</div>
+      ${tradeWarnings(t)}<p class="err">${esc(sheet.err)}</p>
       <div class="sheet-actions">${sheet.id ? '<button class="btn ghost-danger" data-a="tf-del">Supprimer</button>' : ''}<span class="grow"></span><button class="btn" data-a="close">Annuler</button><button class="btn primary" data-a="tf-next">Suivant : mon plan</button></div>`);
   } else if (step === 2) {
     openSheet(`<div class="sheet-h"><h3>As-tu suivi ton plan ?</h3><span class="chip ${t.result === 'Gain' ? 'pos' : t.result === 'Perte' ? 'neg' : ''}">${fmtR(Number(t.rr))}</span></div>${steps}
@@ -1094,10 +1178,62 @@ function renderTrade() {
       return `<div class="bad-box"><b>${esc(q.text)}</b><br><span class="small">Historique : respectée ${yes.n ? fmtR(yes.exp) : '–'} / trade · non respectée ${fmtR(no.exp)} / trade (${no.n} fois)</span></div>`; }).join('');
     openSheet(`<div class="sheet-h"><h3>Trade enregistré</h3></div>${steps}
       <div class="row" style="gap:18px;margin:6px 0 10px"><div><div class="lbl">Plan suivi</div><div class="score ${t.planScore === 1 ? 'pos-t' : t.planScore >= 0.7 ? '' : 'neg-t'}">${pct(t.planScore)}</div></div><div><div class="lbl">Résultat</div><div class="score ${rCls(t.rr)}">${fmtR(t.rr)}</div></div></div>
+      ${(t.photos || []).length ? photoStrip(t.photos, false) : ''}
       ${broken.length ? `<p style="margin:0 0 4px">${broken.length} écart(s) avec ton plan :</p>${lines}` : '<div class="ok-box">Plan suivi à 100 %. Quel que soit le résultat, c’est un trade bien exécuté.</div>'}
       ${t.source === 'backtest' ? '' : day.length >= R.maxTrades || rDay <= -R.maxLossR ? `<div class="bad-box"><b>Limite du jour atteinte</b> (${day.length} trades, ${fmtR(rDay)}). Arrête de trader aujourd’hui.</div>` : `<p class="small muted">Aujourd’hui : ${day.length} trade(s), ${fmtR(rDay)}.</p>`}
       <div class="sheet-actions"><span class="grow"></span><button class="btn primary" data-a="close">Fermer</button></div>`);
   }
+}
+
+/* ---- Photos des trades (Supabase Storage, dossier privé) ---- */
+const PHOTO_BUCKET = 'trade-photos';
+const photoUrls = {}, photoTried = new Set();
+function photoStrip(paths, editable) {
+  paths = paths || [];
+  if (!paths.length) return editable ? '<p class="small muted" style="margin:0">Aucune photo.</p>' : '';
+  const missing = paths.filter((p) => !photoUrls[p] && !photoTried.has(p));
+  if (missing.length) ensurePhotoUrls(missing);
+  return `<div class="photos">${paths.map((p) => `<span class="ph"><button class="ph-img" data-a="photo-view" data-p="${esc(p)}" aria-label="Agrandir la photo">${photoUrls[p] ? `<img src="${esc(photoUrls[p])}" alt="Graphique du trade">` : '<span class="small muted">…</span>'}</button>${editable ? `<button class="ph-del" data-a="tf-photo-del" data-p="${esc(p)}" aria-label="Retirer la photo">✕</button>` : ''}</span>`).join('')}</div>`;
+}
+async function ensurePhotoUrls(paths) {
+  if (!sb) return;
+  paths.forEach((p) => photoTried.add(p));
+  const { data } = await sb.storage.from(PHOTO_BUCKET).createSignedUrls(paths, 3600);
+  (data || []).forEach((d) => { if (d.signedUrl) photoUrls[d.path] = d.signedUrl; });
+  if (sheet && sheet.kind === 'trade') renderTrade();
+}
+function loadImg(file) {
+  return new Promise((res, rej) => { const u = URL.createObjectURL(file), i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('image illisible')); i.src = u; });
+}
+async function compressImage(file) {
+  const img = await loadImg(file), s = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(img.src);
+  return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.82));
+}
+async function uploadPhotos(files) {
+  if (!sb || !user || !sheet || sheet.kind !== 'trade') return;
+  readTrade();
+  const sh = sheet, t = sh.t;
+  sh.tradeId = sh.id || sh.tradeId || uid();
+  sh.uploading = (sh.uploading || 0) + files.length; renderTrade();
+  for (const f of files) {
+    try {
+      const blob = await compressImage(f), path = `${user.id}/${sh.tradeId}/${uid()}.jpg`;
+      const { error } = await sb.storage.from(PHOTO_BUCKET).upload(path, blob, { contentType: 'image/jpeg' });
+      if (error) throw error;
+      (t.photos = t.photos || []).push(path); (sh.uploaded = sh.uploaded || []).push(path);
+      photoUrls[path] = URL.createObjectURL(blob);
+    } catch (e) { toast('Envoi de la photo impossible : ' + (e.message || e)); }
+    sh.uploading--;
+    if (sheet === sh) renderTrade();
+  }
+}
+function showPhoto(p) {
+  let v = $('#viewer');
+  if (!v) { v = document.createElement('div'); v.id = 'viewer'; v.className = 'viewer'; v.addEventListener('click', () => { v.hidden = true; }); document.body.appendChild(v); }
+  v.innerHTML = photoUrls[p] ? `<img src="${esc(photoUrls[p])}" alt="Graphique du trade"><span class="viewer-hint">Touche pour fermer</span>` : '<p>Chargement…</p>';
+  v.hidden = false;
 }
 
 /* ---- Match de ping ---- */
@@ -1205,12 +1341,33 @@ const A = {
   'quick-task': () => { const t = $('#quick-task').value.trim(); if (t) put('tasks', uid(), { title: t, activityId: '', due: iso(new Date()), priority: 'normale', done: false }); },
   'task-add': () => {
     const title = $('#t-title').value.trim(); if (!title) { $('#t-title').focus(); return; }
-    put('tasks', uid(), { title, activityId: $('#t-act').value, due: $('#t-due').value, priority: $('#t-prio').value, done: false });
+    const remindAt = $('#t-remind').value;
+    putTask(uid(), { title, activityId: $('#t-act').value, due: $('#t-due').value, priority: $('#t-prio').value, remindAt, done: false });
+    if (remindAt) toast(`Rappel prévu ${fmtWhen(remindAt)}.`);
   },
-  'task-toggle': (el) => { const t = S.tasks[el.dataset.id]; if (t) put('tasks', el.dataset.id, { ...t, done: !t.done, doneAt: !t.done ? Date.now() : null }); },
-  'task-del': (el) => { const t = S.tasks[el.dataset.id]; if (t && t.auto) put('tasks', el.dataset.id, { ...t, hidden: true }); else del('tasks', el.dataset.id); },
+  'task-edit': (el) => openTask(el.dataset.id),
+  'task-save': () => {
+    const id = sheet.id, t = S.tasks[id]; if (!t) return;
+    const title = $('#te-title').value.trim() || t.title;
+    putTask(id, { ...t, title, activityId: $('#te-act').value, due: $('#te-due').value, priority: $('#te-prio').value, remindAt: $('#te-remind').value });
+    closeSheet();
+  },
+  'remind-preset': (el) => {
+    const d = new Date(), v = el.dataset.v, input = document.getElementById(el.dataset.for);
+    if (!input) return;
+    if (v === 'soir') d.setHours(20, 0, 0, 0); else if (v === 'demain') { d.setDate(d.getDate() + 1); d.setHours(8, 0, 0, 0); } else if (v === 'h1') d.setTime(d.getTime() + 3600000);
+    input.value = v ? `${iso(d)}T${hm(d)}` : '';
+  },
+  'task-toggle': (el) => { const t = S.tasks[el.dataset.id]; if (t) putTask(el.dataset.id, { ...t, done: !t.done, doneAt: !t.done ? Date.now() : null }); },
+  'task-del': (el) => {
+    const id = el.dataset.id, t = S.tasks[id];
+    if (sheet && sheet.kind === 'task') closeSheet();
+    if (t && t.auto) putTask(id, { ...t, hidden: true }); else { del('tasks', id); syncReminder(id, null); }
+  },
+  'push-enable': () => enablePush(),
+  'push-test': () => testPush(),
   'toggle-done': () => { showDone = !showDone; render(); },
-  'clear-done': () => askConfirm('Effacer toutes les tâches terminées ?', 'Effacer', () => Object.entries(S.tasks).forEach(([id, t]) => { if (t.done) { if (t.auto) put('tasks', id, { ...t, hidden: true }); else del('tasks', id); } })),
+  'clear-done': () => askConfirm('Effacer toutes les tâches terminées ?', 'Effacer', () => Object.entries(S.tasks).forEach(([id, t]) => { if (t.done) { if (t.auto) put('tasks', id, { ...t, hidden: true }); else del('tasks', id); syncReminder(id, null); } })),
 
   'tf-new': () => openTrade(null),
   'tf-open': (el) => openTrade(el.dataset.id),
@@ -1241,14 +1398,27 @@ const A = {
     const unanswered = qs.filter((q) => typeof t.answers[q.id] !== 'boolean');
     if (unanswered.length) { sheet.err = `Réponds aux ${unanswered.length} question(s) restante(s).`; renderTrade(); return; }
     const answers = {}; qs.forEach((q) => { answers[q.id] = t.answers[q.id]; });
-    const doc = { date: t.date, time: t.time, asset: 'MNQ', source: t.source || 'reel', order: t.order, trend: t.trend, result: t.result, rr: Number(t.rr) || 0,
+    const doc = { date: t.date, time: t.time, asset: assetOf(t), photos: t.photos || [], source: t.source || 'reel', order: t.order, trend: t.trend, result: t.result, rr: Number(t.rr) || 0,
       contracts: Number(t.contracts) || null, points: t.points === '' ? null : Number(t.points), answers, planScore: qs.length ? qs.filter((q) => answers[q.id]).length / qs.length : null,
       emotion: t.emotion || '', note: (t.note || '').trim(), updatedAt: Date.now() };
-    const id = sheet.id || uid();
+    const id = sheet.id || sheet.tradeId || uid();
     put('trades', id, doc);
-    sheet.id = id; sheet.t = { ...doc }; sheet.step = 3; sheet.err = ''; renderTrade();
+    if ((sheet.removed || []).length && sb) sb.storage.from(PHOTO_BUCKET).remove(sheet.removed);
+    if (cfg().lastAsset !== doc.asset) setCfg((c) => { c.lastAsset = doc.asset; });
+    sheet.id = id; sheet.saved = true; sheet.t = { ...doc }; sheet.step = 3; sheet.err = ''; renderTrade();
   },
-  'tf-del': () => { const id = sheet.id; askConfirm('Supprimer ce trade ?', 'Supprimer', () => del('trades', id)); },
+  'tf-del': () => {
+    const id = sheet.id, photos = (S.trades[id] || {}).photos || [];
+    askConfirm('Supprimer ce trade et ses photos ?', 'Supprimer', () => { del('trades', id); if (photos.length && sb) sb.storage.from(PHOTO_BUCKET).remove(photos); });
+  },
+  'tf-photo-del': (el) => {
+    readTrade(); const p = el.dataset.p, t = sheet.t;
+    t.photos = (t.photos || []).filter((x) => x !== p);
+    if ((sheet.uploaded || []).includes(p)) { sheet.uploaded = sheet.uploaded.filter((x) => x !== p); if (sb) sb.storage.from(PHOTO_BUCKET).remove([p]); }
+    else (sheet.removed = sheet.removed || []).push(p);
+    renderTrade();
+  },
+  'photo-view': (el) => showPhoto(el.dataset.p),
   'st-period': (el) => { period = el.dataset.v; render(); },
 
   'wk-start': (el) => { if (el.dataset.choose) { tab = 'muscu'; sub.muscu = 'seance'; render(); scrollTo(0, 0); return; } startWorkout(el.dataset.id); },
@@ -1394,6 +1564,8 @@ document.addEventListener('change', (e) => {
   else if (el.id === 'f-trend') { fTrend = el.value; render(); }
   else if (el.id === 'f-order') { fOrder = el.value; render(); }
   else if (el.id === 'f-source') { fSource = el.value; render(); }
+  else if (el.id === 'f-asset') { fAsset = el.value; render(); }
+  else if (el.id === 'tf-photo-input' && el.files.length) { uploadPhotos([...el.files]); }
   else if (el.id === 'prog-ex') { progEx = el.value; render(); }
   else if (el.id === 'file-ics' && el.files[0]) { el.files[0].text().then((t) => { importICS(t); el.value = ''; }); }
   else if (el.id === 'file-json' && el.files[0]) {
