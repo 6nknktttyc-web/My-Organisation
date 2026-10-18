@@ -57,7 +57,7 @@ h3{font-size:18px}
 .sync::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--muted)}
 .sync.ok::before{background:var(--pos)} .sync.local::before{background:var(--warn)}
 main{max-width:1180px;margin:0 auto;padding:20px 16px calc(96px + env(safe-area-inset-bottom,0px))}
-.nav{position:fixed;left:0;right:0;bottom:0;z-index:12;display:grid;grid-template-columns:repeat(7,1fr);background:var(--surface);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px))}
+.nav{position:fixed;left:0;right:0;bottom:0;z-index:12;display:grid;grid-template-columns:repeat(6,1fr);background:var(--surface);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px))}
 .nav button{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;color:var(--muted);padding:4px 0;cursor:pointer;border-radius:10px}
 .nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .nav button.on{color:var(--accent)}
@@ -276,3 +276,28 @@ textarea.refl{min-height:72px}
 .viewer img{max-width:100%;max-height:calc(100% - 30px);object-fit:contain;border-radius:8px}
 .viewer-hint{font-size:12px;opacity:.7}
 .task-open{cursor:pointer}
+/* ---- Trading : score, calendrier ---- */
+.score-wrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.score-wrap .big{font-size:52px;min-width:90px}
+.radar{width:100%;max-width:380px;height:auto;display:block;margin:0 auto}
+.radar-l{font-family:var(--f-body);font-size:11px;fill:var(--ink-2)}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr)) minmax(46px,.95fr);gap:4px}
+.cal-h{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;text-align:center;padding:4px 0}
+.cal-d{border:1px solid var(--line);border-radius:9px;background:var(--surface);min-height:64px;padding:5px;display:flex;flex-direction:column;align-items:flex-start;gap:1px;cursor:pointer;text-align:left;min-width:0}
+.cal-d:hover{border-color:var(--accent)}
+.cal-d.out{opacity:.35;cursor:default}
+.cal-d.today{box-shadow:0 0 0 2px var(--accent)}
+.cal-n{font-size:12px;color:var(--ink-2);display:flex;align-items:center;gap:4px}
+.cal-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);display:inline-block}
+.cal-v{font-family:var(--f-mono);font-size:12px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;max-width:100%;white-space:nowrap}
+.cal-c{font-size:10.5px;color:var(--ink-2)}
+.cal-w{border-radius:9px;background:var(--surface-2);display:flex;flex-direction:column;justify-content:center;align-items:center;font-family:var(--f-mono);font-size:12px;min-height:64px}
+.cal-w span{font-size:10.5px;color:var(--muted);font-family:var(--f-body)}
+@media (max-width:520px){.cal{gap:3px}.cal-d,.cal-w{min-height:54px;padding:3px}.cal-v{font-size:10px}.cal-c,.cal-w span{font-size:9.5px}.cal-w{font-size:10px}}
+/* ---- Calculateur & comptes ---- */
+.calc-sel td{background:var(--accent-soft)}
+.calc-n{font-size:20px}
+.acc-row{display:grid;grid-template-columns:1.2fr 1fr 1.2fr 26px;gap:8px;align-items:end;margin-bottom:10px}
+@media (max-width:560px){.acc-row{grid-template-columns:1fr 1fr;}.acc-row > :first-child{grid-column:1/-1}}
+.acc-row select{min-width:58px}
+@media (max-width:560px){.calc-name{display:none}#calc-out th,#calc-out td{padding:7px 5px}}

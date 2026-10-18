@@ -1,4 +1,4 @@
-/* Mon Organisation — appli perso (BUT GEA, trading MNQ, muscu, ping-pong).
+/* Mon Organisation — appli perso (BUT GEA, trading MNQ, muscu).
    Données synchronisées via Supabase (config.js) ; sans configuration, elles restent sur l'appareil. */
 (() => {
 'use strict';
@@ -46,28 +46,32 @@ if (!DEVICE) { DEVICE = uid(); lsSet('device', DEVICE); }
 const TRENDS = [['contre', 'Contre-tendance'], ['neutre', 'Tendance neutre'], ['normale', 'Tendance normale'], ['convergente', 'Tendance + convergente']];
 const TREND_L = Object.fromEntries(TRENDS);
 const EMOTIONS = ['Calme', 'Confiant', 'Impatient', 'Stressé', 'FOMO', 'Frustré'];
-const COMPS = ['Championnat', 'Tournoi', 'Entraînement'];
 const ASSETS = { MNQ: { name: 'Micro Nasdaq 100', pt: 2 }, MES: { name: 'Micro S&P 500', pt: 5 }, MYM: { name: 'Micro Dow Jones', pt: 0.5 } };
 const assetOf = (t) => (ASSETS[t.asset] ? t.asset : 'MNQ');
 const SCORES = ['3-0', '3-1', '3-2', '2-3', '1-3', '0-3'];
 
+const DEFAULT_SETUPS = () => [{ id: 'liquidite', name: 'Prise de liquidité', rules: '' }];
+const DEFAULT_ACCOUNTS = () => [{ id: 'main', name: 'Compte principal', balance: null, riskMode: 'usd', risk: 100 }];
+const OLD_SETUP_IDS = ['cassure', 'pullback', 'retournement', 'range'];
+const DEFAULT_MISTAKES = () => [
+  { id: 'tot', name: 'Entrée trop tôt' }, { id: 'tard', name: 'Entrée en retard (FOMO)' }, { id: 'stop', name: 'Stop déplacé' },
+  { id: 'sortie', name: 'Sortie trop tôt' }, { id: 'taille', name: 'Taille trop grosse' }, { id: 'revenge', name: 'Revenge trade' }, { id: 'horsplan', name: 'Hors plan' },
+];
 function defaultConfig() {
   const b = (activityId, day, start, end, title = '') => ({ id: uid(), activityId, day, start, end, title });
   const ex = (id, name, group, o = {}) => ({ id, name, group, repMin: 8, repMax: 12, step: 2.5, ...o });
   const sub = (id, name) => ({ id, name, coefs: {} });
   return {
-    version: 3,
+    version: 6,
     activities: [
       { id: 'cours', name: 'Cours BUT GEA', color: '#64748b', target: 0 },
       { id: 'revis', name: 'Révisions / GC2F', color: '#3b63e0', target: 6 },
       { id: 'muscu', name: 'Musculation', color: '#d9363e', target: 6 },
-      { id: 'ping', name: 'Ping-pong', color: '#e8772e', target: 4 },
       { id: 'trading', name: 'Trading', color: '#1f9d61', target: 5 },
     ],
     blocks: [
       b('muscu', 0, '18:00', '19:30', 'Push'), b('muscu', 2, '18:00', '19:30', 'Pull'),
       b('muscu', 4, '18:00', '19:30', 'Lower'), b('muscu', 5, '10:00', '11:30', 'Upper'),
-      b('ping', 1, '19:30', '21:30', 'Entraînement club'), b('ping', 3, '19:30', '21:30', 'Entraînement club'),
       b('trading', 0, '15:30', '17:00', 'Session US — MNQ'), b('trading', 2, '15:30', '17:00', 'Session US — MNQ'),
       b('trading', 4, '15:30', '17:00', 'Session US — MNQ'), b('trading', 6, '18:00', '19:30', 'Revue du journal + plan'),
       b('revis', 1, '17:00', '18:30', 'Compta / contrôle de gestion'), b('revis', 3, '17:30', '18:30', 'Espagnol + fiches'),
@@ -84,14 +88,14 @@ function defaultConfig() {
     ],
     rules: { maxTrades: 3, maxLossR: 2, start: '15:30', end: '18:00' },
     exercises: [
-      ex('chest', 'Chest press', 'Pectoraux'), ex('pecdeck', 'Pec deck', 'Pectoraux'),
+      ex('bench', 'Bench press', 'Pectoraux', { repMin: 6, repMax: 12 }), ex('chest', 'Chest press', 'Pectoraux'), ex('pecdeck', 'Pec deck', 'Pectoraux'),
       ex('elev', 'Élévations latérales', 'Épaules', { repMin: 10, repMax: 15, step: 1 }), ex('dm', 'Développé militaire', 'Épaules'),
       ex('tri-oh', 'Tirage au-dessus de la tête', 'Triceps'), ex('tri-uni', 'Tirage unilatéral (dégressive)', 'Triceps'),
       ex('pullover', 'Pull-over assis', 'Dos'), ex('row-uni', 'Tirage horizontal unilatéral', 'Dos'), ex('lat-uni', 'Tirage vertical unilatéral', 'Dos'),
       ex('ez', 'Curl barre EZ', 'Biceps', { sets: 3, repMin: 5, repMax: 7 }), ex('bayes', 'Bayesian curl', 'Biceps'), ex('marteau', 'Curl marteau (dégressive)', 'Biceps'),
     ],
     templates: [
-      { id: 'push', name: 'Push', exIds: ['chest', 'pecdeck', 'elev', 'dm', 'tri-oh', 'tri-uni'] },
+      { id: 'push', name: 'Push', exIds: ['bench', 'chest', 'pecdeck', 'elev', 'dm', 'tri-oh', 'tri-uni'] },
       { id: 'pull', name: 'Pull', exIds: ['pullover', 'row-uni', 'lat-uni', 'ez', 'bayes', 'marteau'] },
     ],
     rest: 90,
@@ -103,17 +107,33 @@ function defaultConfig() {
       sub('gc11', 'R3.GC2F.11 Fiscalité'), sub('gc12', 'R3.GC2F.12 Comptabilité approfondie'), sub('gc13', 'R3.GC2F.13 Finance'),
       sub('sae', 'SAÉ S3 Parcours GC2F'),
     ],
-    ping: { history: [], focus: ['Remise de service courte', 'Enchaînement service – 3e balle'] },
     edtHide: 'Allemand, Italien, TPA',
+    setups: DEFAULT_SETUPS(),
+    accounts: DEFAULT_ACCOUNTS(),
+    bodyGoal: 70,
+    mistakes: DEFAULT_MISTAKES(),
     timer: null,
   };
 }
 /* Complète une ancienne configuration avec les nouveaux champs, sans rien écraser. */
 function upgradeConfig(c) {
   const d = defaultConfig(), out = clone(c);
-  ['rest', 'ues', 'subjects', 'ping', 'edtHide', 'rules', 'questions', 'templates', 'exercises', 'activities', 'blocks'].forEach((k) => { if (out[k] == null) out[k] = d[k]; });
+  ['rest', 'ues', 'subjects', 'edtHide', 'rules', 'questions', 'templates', 'exercises', 'activities', 'blocks'].forEach((k) => { if (out[k] == null) out[k] = d[k]; });
   out.exercises = out.exercises.map((e) => ({ repMin: e.reps ? Math.max(1, e.reps - 2) : 8, repMax: e.reps || 12, step: 2.5, ...e }));
-  out.version = 3;
+  // v5 : un seul setup (prise de liquidité) si les 4 setups d'exemple n'ont jamais été modifiés
+  const untouched = !out.setups || (out.setups.length === 4 && out.setups.every((x) => OLD_SETUP_IDS.includes(x.id) && !x.rules));
+  if (untouched) out.setups = DEFAULT_SETUPS();
+  if (!out.accounts) out.accounts = DEFAULT_ACCOUNTS();
+  if (out.bodyGoal == null) out.bodyGoal = 70;
+  // v6 : plus de ping-pong
+  out.activities = out.activities.filter((a) => a.id !== 'ping');
+  out.blocks = out.blocks.filter((b) => b.activityId !== 'ping');
+  delete out.ping;
+  if (!out.mistakes) out.mistakes = DEFAULT_MISTAKES();
+  if (!out.exercises.some((e) => e.id === 'bench')) out.exercises.unshift({ id: 'bench', name: 'Bench press', group: 'Pectoraux', repMin: 6, repMax: 12, step: 2.5 });
+  const push = out.templates.find((t) => t.id === 'push');
+  if (push && !push.exIds.includes('bench')) push.exIds.unshift('bench');
+  out.version = 6;
   return out;
 }
 const FALLBACK = defaultConfig();
@@ -122,11 +142,11 @@ const FALLBACK = defaultConfig();
    Stockage : Supabase (synchro) ou cet appareil
    ========================================================= */
 const APP = window.APP_CONFIG || {};
-const COLLS = ['config', 'trades', 'workouts', 'tasks', 'weeks', 'edt', 'notes', 'matches', 'reviews'];
+const COLLS = ['config', 'trades', 'workouts', 'tasks', 'weeks', 'edt', 'notes', 'matches', 'reviews', 'tjournal', 'body'];
 const emptyS = () => Object.fromEntries(COLLS.map((c) => [c, {}]));
 let S = emptyS();
 let sb = null, user = null, mode = 'loading', loaded = false;
-let edtAuto = {}, edtFetchedAt = null;
+let edtAuto = {}, edtFetchedAt = null, edtError = '';
 const queue = {}, failed = {};
 
 const cfg = () => S.config.main || FALLBACK;
@@ -200,8 +220,34 @@ async function loadAll() {
 }
 function afterLoad() {
   if (!S.config.main) put('config', 'main', defaultConfig());
-  else if ((S.config.main.version || 0) < 3) put('config', 'main', upgradeConfig(S.config.main));
+  else if ((S.config.main.version || 0) < 6) put('config', 'main', upgradeConfig(S.config.main));
   loaded = true; setSync(); render(); autoTasks();
+  if (mode === 'sync' || mode === 'local') { addBench1210(); tagLiquidite(); addPoids62(); }
+}
+/* Bench press de la séance Push du 12 octobre 2026 (35 kg × 12, 40 × 6, 40 × 4), ajouté une seule fois. */
+function addBench1210() {
+  if ((cfg().done || []).includes('bench-2026-10-12')) return;
+  const sets = [{ reps: 12, kg: 35 }, { reps: 6, kg: 40 }, { reps: 4, kg: 40 }];
+  const found = Object.entries(S.workouts).find(([, w]) => w.date === '2026-10-12');
+  if (found) {
+    const [id, w] = found;
+    if (!(w.exercises || []).some((e) => e.exId === 'bench')) put('workouts', id, { ...w, exercises: [{ exId: 'bench', sets }, ...(w.exercises || [])] });
+  } else if (!S.workouts['w20261012push']) {
+    put('workouts', 'w20261012push', { name: 'Push', date: '2026-10-12', startedAt: null, duration: 0, exercises: [{ exId: 'bench', sets }], note: 'Ajouté par Claude : bench press de la séance Push.' });
+  }
+  setCfg((c) => { c.done = (c.done || []).concat('bench-2026-10-12'); });
+}
+/* Première pesée : 62 kg le 15 octobre 2026, ajoutée une seule fois. */
+function addPoids62() {
+  if ((cfg().done || []).includes('poids-62')) return;
+  if (!S.body['2026-10-15']) put('body', '2026-10-15', { kg: 62 });
+  setCfg((c) => { c.done = (c.done || []).concat('poids-62'); });
+}
+/* Tous les trades déjà saisis sont des prises de liquidité (setup unique), une seule fois. */
+function tagLiquidite() {
+  if ((cfg().done || []).includes('setup-liquidite') || !(cfg().setups || []).some((x) => x.id === 'liquidite')) return;
+  Object.entries(S.trades).forEach(([id, t]) => { if (!t.setup || OLD_SETUP_IDS.includes(t.setup)) put('trades', id, { ...t, setup: 'liquidite' }); });
+  setCfg((c) => { c.done = (c.done || []).concat('setup-liquidite'); });
 }
 function subscribe() {
   const apply = (p) => {
@@ -291,6 +337,9 @@ function icsToWeeks(text, stamp) {
 }
 async function loadEdt() {
   if (!sb) return;
+  // Range la dernière réponse d'UPPlanning reçue par Supabase (sécurité si la tâche planifiée a raté)
+  const st = await sb.rpc('edt_store');
+  edtError = st.error ? st.error.message : '';
   const { data, error } = await sb.from('edt_raw').select('body,fetched_at').eq('id', 1).maybeSingle();
   if (error || !data) return;
   edtFetchedAt = Date.parse(data.fetched_at);
@@ -516,16 +565,12 @@ function ueAvg(ueId) {
 }
 const noteCls = (v) => (v == null ? '' : v >= 10 ? 'pos-t' : 'neg-t');
 
-/* ---- Ping ---- */
-const matchesSorted = () => Object.entries(S.matches).map(([id, m]) => ({ id, ...m })).sort((a, b) => b.date.localeCompare(a.date));
-function myPoints() { const h = (cfg().ping || {}).history || []; return h.length ? [...h].sort((a, b) => a.date.localeCompare(b.date))[h.length - 1].points : null; }
-
 /* =========================================================
    Rendu
    ========================================================= */
-let tab = lsGet('tab') || 'jour';
-const sub = { trading: lsGet('sub-trading') || 'journal', muscu: 'seance', ping: 'matchs', etudes: 'taches', plus: new Date().getDay() === 0 ? 'revue' : 'bilan' };
-let weekOffset = 0, period = 'all', fTrend = '', fOrder = '', fSource = '', fAsset = '', progEx = null, showDone = false, reviewOffset = new Date().getDay() === 0 ? 0 : -1;
+let tab = lsGet('tab') && lsGet('tab') !== 'ping' ? lsGet('tab') : 'jour';
+const sub = { trading: ['dash', 'journal', 'trades', 'stats', 'playbook', 'calc'].includes(lsGet('sub-trading')) ? lsGet('sub-trading') : 'dash', muscu: 'seance', etudes: 'taches', plus: new Date().getDay() === 0 ? 'revue' : 'bilan' };
+let weekOffset = 0, period = 'all', fTrend = '', fOrder = '', fSource = '', fAsset = '', fAccount = '', progEx = null, showDone = false, reviewOffset = new Date().getDay() === 0 ? 0 : -1;
 let pendingRender = false, renderQueued = false, localDraft = null, rest = null;
 const charts = {};
 
@@ -541,7 +586,7 @@ function render() {
   $('#nav').hidden = false;
   $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   $('#top-sub').textContent = cap(fmtD(new Date(), { weekday: 'long', day: 'numeric', month: 'long' }));
-  const views = { jour: vJour, semaine: vSemaine, trading: vTrading, muscu: vMuscu, ping: vPing, etudes: vEtudes, plus: vPlus };
+  const views = { jour: vJour, semaine: vSemaine, trading: vTrading, muscu: vMuscu, etudes: vEtudes, plus: vPlus };
   for (const k in charts) delete charts[k];
   $('#view').innerHTML = (views[tab] || vJour)();
   tick(); bindCharts(); renderRest();
@@ -673,15 +718,15 @@ function vSemaine() {
 
 /* ---------- Trading ---------- */
 function vTrading() {
-  const s = sub.trading;
-  return `${hero('Journal de trading · Futures micro (MNQ, MES, MYM)', s === 'journal' ? 'Mes trades' : 'Mes statistiques', `<div class="row">${seg2('trading', s, [['journal', 'Journal'], ['stats', 'Statistiques']])}<button class="btn primary" data-a="tf-new">+ Nouveau trade</button></div>`)}
-    ${s === 'journal' ? vJournal() : vStats()}`;
+  const s = sub.trading, titles = { dash: 'Tableau de bord', journal: 'Journal quotidien', trades: 'Mes trades', stats: 'Rapports', playbook: 'Mon setup', calc: 'Taille de position' };
+  return `${hero('Trading · Futures micro (MNQ, MES, MYM)', titles[s], `<div class="row">${seg2('trading', s, [['dash', 'Tableau de bord'], ['journal', 'Journal'], ['trades', 'Trades'], ['stats', 'Rapports'], ['playbook', 'Setup'], ['calc', 'Calculateur']])}<button class="btn primary" data-a="tf-new">+ Nouveau trade</button></div>`)}
+    ${{ dash: vDash, journal: vCal, trades: vJournal, stats: vStats, playbook: vPlaybook, calc: vCalc }[s]()}`;
 }
 function tradeRow(t) {
   const sc = t.planScore;
   return `<button class="trow" data-a="tf-open" data-id="${t.id}"><span class="mono small muted">${t.time}</span><span class="chip mono">${assetOf(t)}</span><span class="chip">${t.order === 'Long' ? '↑ Long' : '↓ Short'}</span>${(t.photos || []).length ? `<span class="chip" title="Photos">${t.photos.length} photo${t.photos.length > 1 ? 's' : ''}</span>` : ''}${t.source === 'backtest' ? '<span class="chip warn">Backtest</span>' : ''}
-    <span class="grow">${esc(TREND_L[t.trend] || '–')}${t.emotion ? `<span class="muted small"> · ${esc(t.emotion)}</span>` : ''}</span>
-    ${sc == null ? '' : `<span class="chip ${sc === 1 ? 'pos' : sc >= 0.7 ? 'warn' : 'neg'}">plan ${pct(sc)}</span>`}<span class="r ${rCls(t.rr)}">${fmtR(t.rr)}</span></button>`;
+    <span class="grow">${t.setup && setupName(t.setup) ? `<b>${esc(setupName(t.setup))}</b> · ` : ''}${esc(TREND_L[t.trend] || '–')}${t.emotion ? `<span class="muted small"> · ${esc(t.emotion)}</span>` : ''}${(t.mistakes || []).length ? `<span class="small neg-t"> · ${t.mistakes.length} erreur${t.mistakes.length > 1 ? 's' : ''}</span>` : ''}</span>
+    ${sc == null ? '' : `<span class="chip ${sc === 1 ? 'pos' : sc >= 0.7 ? 'warn' : 'neg'}">plan ${pct(sc)}</span>`}<span class="r ${rCls(t.rr)}">${fmtR(t.rr)}${pnlOf(t) != null ? `<span class="small muted" style="display:block;font-weight:400">${fmtUSD(pnlOf(t))}</span>` : ''}</span></button>`;
 }
 function vJournal() {
   const list = tradesSorted().reverse();
@@ -730,6 +775,7 @@ function vStats() {
   if (fOrder) list = list.filter((t) => t.order === fOrder);
   if (fSource) list = list.filter((t) => (t.source || 'reel') === fSource);
   if (fAsset) list = list.filter((t) => assetOf(t) === fAsset);
+  if (fAccount) list = list.filter((t) => (t.account || 'main') === fAccount);
   const st = tstats(list);
   const pChip = (v, l) => `<button class="chip ${period === v ? 'on' : ''}" data-a="st-period" data-v="${v}">${l}</button>`;
   const qRows = cfg().questions.map((q) => {
@@ -758,6 +804,9 @@ function vStats() {
     <section class="panel"><h2 style="margin-bottom:4px">Ce que disent tes trades</h2>${insights(list)}</section>
     <div class="grid">
       ${breakdown('Par tendance', groupBy(list, (t) => TREND_L[t.trend], TRENDS.map((x) => x[1])))}
+      ${(cfg().setups || []).length > 1 ? breakdown('Par setup', groupBy(list, (t) => setupName(t.setup) || 'Sans setup', [...(cfg().setups || []).map((x) => x.name), 'Sans setup'])) : ''}
+      ${(cfg().accounts || []).length > 1 ? breakdown('Par compte', groupBy(list, (t) => accountName(t.account) || 'Sans compte', cfg().accounts.map((x) => x.name))) : ''}
+      ${breakdown('Par erreur', (cfg().mistakes || []).map((m) => [m.name, list.filter((t) => (t.mistakes || []).includes(m.id))]).filter(([, l]) => l.length))}
       ${breakdown('Par actif', groupBy(list, assetOf, Object.keys(ASSETS)))}
       ${breakdown('Réel ou backtest', groupBy(list, (t) => (t.source === 'backtest' ? 'Backtest' : 'Réel'), ['Réel', 'Backtest']))}
       ${breakdown('Par ordre', groupBy(list, (t) => t.order, ['Long', 'Short']))}
@@ -769,6 +818,223 @@ function vStats() {
     </div>
     <section class="panel"><h2 style="margin-bottom:4px">Chaque règle de ton plan</h2><p class="small muted" style="margin-top:0">Ce que rapporte un trade quand tu respectes la règle, et ce qu’il coûte quand tu ne la respectes pas.</p>
       <div class="tbl-wrap"><table><tr><th>Question</th><th class="n">Respectée</th><th class="n">R/trade si oui</th><th class="n">R/trade si non</th><th class="n">Écarts</th></tr>${qRows}</table></div></section></div>`}`;
+}
+
+/* ---------- Trading : tableau de bord, calendrier, playbook ---------- */
+let tUnit = lsGet('tunit') === '$' ? '$' : 'R', calMonth = null;
+const setupName = (id) => { const x = (cfg().setups || []).find((s) => s.id === id); return x ? x.name : ''; };
+const fmtUSD = (v) => { const r = Math.round((v || 0) * 100) / 100; if (r === 0) return '0 $'; return (r > 0 ? '+' : '−') + Math.abs(r).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' $'; };
+function pnlOf(t) {
+  if (t.pnl != null && t.pnl !== '' && !isNaN(Number(t.pnl))) return Number(t.pnl);
+  const p = Math.abs(Number(t.points)); if (!p || !t.result) return null;
+  const sign = t.result === 'Perte' ? -1 : t.result === 'BE' ? 0 : 1;
+  return sign * p * ASSETS[assetOf(t)].pt * (Number(t.contracts) || 1);
+}
+const inUnit = (list) => (tUnit === '$' ? list.filter((t) => pnlOf(t) != null).map((t) => ({ ...t, rr: pnlOf(t) })) : list);
+const fmtU = (v) => (tUnit === '$' ? fmtUSD(v) : fmtR(v));
+function filteredTrades(withPeriod) {
+  let l = tradesSorted();
+  if (withPeriod) l = periodFilter(l);
+  if (fSource) l = l.filter((t) => (t.source || 'reel') === fSource);
+  if (fAsset) l = l.filter((t) => assetOf(t) === fAsset);
+  if (fAccount) l = l.filter((t) => (t.account || 'main') === fAccount);
+  return l;
+}
+function dashFilters(withPeriod) {
+  const pChip = (v, l) => `<button class="chip ${period === v ? 'on' : ''}" data-a="st-period" data-v="${v}">${l}</button>`;
+  return `<div class="row" style="margin-bottom:12px;justify-content:space-between">
+    <div class="row">${seg2('unit', tUnit, [['R', 'En R'], ['$', 'En $']])}${withPeriod ? `<div class="chips">${pChip('all', 'Tout')}${pChip('90', '3 mois')}${pChip('30', '30 jours')}${pChip('month', 'Ce mois-ci')}</div>` : ''}</div>
+    <div class="row"><select id="f-source" style="width:auto"><option value="">Réel + backtest</option><option value="reel" ${fSource === 'reel' ? 'selected' : ''}>Réel</option><option value="backtest" ${fSource === 'backtest' ? 'selected' : ''}>Backtest</option></select>
+    <select id="f-asset" style="width:auto"><option value="">Tous les actifs</option>${Object.keys(ASSETS).map((k) => `<option value="${k}" ${fAsset === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
+    ${accountSelect()}</div></div>`;
+}
+const accountName = (id) => { const a = (cfg().accounts || []).find((x) => x.id === (id || 'main')); return a ? a.name : ''; };
+const accountSelect = () => ((cfg().accounts || []).length > 1 ? `<select id="f-account" style="width:auto"><option value="">Tous les comptes</option>${cfg().accounts.map((a) => `<option value="${a.id}" ${fAccount === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>` : '');
+function byDay(list) {
+  const m = new Map();
+  list.forEach((t) => { const d = m.get(t.date) || { date: t.date, v: 0, n: 0 }; d.v += Number(t.rr) || 0; d.n++; m.set(t.date, d); });
+  return [...m.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+/* Score sur 100, inspiré du « Zella score » : 6 critères notés de 0 à 1. */
+function tradeScore(list) {
+  const st = tstats(list); if (st.n < 5) return null;
+  const clamp = (x) => Math.max(0, Math.min(1, x)), days = byDay(list);
+  const ratio = st.avgWin != null && st.avgLoss ? st.avgWin / Math.abs(st.avgLoss) : st.avgWin ? 3 : 0;
+  const posSum = sum(list.map((t) => Number(t.rr) || 0).filter((r) => r > 0));
+  const axes = [
+    ['Réussite', clamp((st.winrate || 0) / 0.6), pct(st.winrate)],
+    ['Profit factor', clamp((st.pf === Infinity ? 3 : st.pf || 0) / 2.5), st.pf == null ? '–' : st.pf === Infinity ? '∞' : num(st.pf)],
+    ['Gain / perte', clamp(ratio / 2.5), num(ratio)],
+    ['Discipline', st.plan == null ? 0.5 : st.plan, st.plan == null ? 'n/d' : pct(st.plan)],
+    ['Drawdown', posSum ? clamp(1 - st.dd / posSum) : 0, fmtU(-st.dd)],
+    ['Régularité', days.length ? clamp(days.filter((d) => d.v > 0).length / days.length / 0.6) : 0, pct(days.length ? days.filter((d) => d.v > 0).length / days.length : null)],
+  ];
+  return { axes, score: Math.round((sum(axes.map((a) => a[1])) / axes.length) * 100) };
+}
+function radarSvg(axes) {
+  const W = 380, H = 250, cx = 190, cy = 124, R = 80, n = axes.length;
+  const pt = (i, r) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / n; return [cx + Math.cos(a) * r, cy + Math.sin(a) * r]; };
+  const ring = (f) => axes.map((_, i) => pt(i, R * f).map((v) => v.toFixed(1)).join(',')).join(' ');
+  const poly = axes.map((a, i) => pt(i, R * Math.max(0.04, a[1])).map((v) => v.toFixed(1)).join(',')).join(' ');
+  return `<svg class="radar" viewBox="0 0 ${W} ${H}" role="img" aria-label="Score par critère">
+    ${[0.25, 0.5, 0.75, 1].map((f) => `<polygon points="${ring(f)}" fill="none" stroke="var(--line)" stroke-width="1"/>`).join('')}
+    ${axes.map((_, i) => { const [x, y] = pt(i, R); return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`; }).join('')}
+    <polygon points="${poly}" fill="var(--accent)" fill-opacity=".18" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>
+    ${axes.map((a, i) => { const [x, y] = pt(i, R * Math.max(0.04, a[1])); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5"><title>${a[0]} : ${a[2]}</title></circle>`; }).join('')}
+    ${axes.map((a, i) => { const [x, y] = pt(i, R + 20), anchor = Math.abs(x - cx) < 6 ? 'middle' : x > cx ? 'start' : 'end'; return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="${anchor}" class="radar-l">${a[0]}</text>`; }).join('')}
+  </svg>`;
+}
+function barsSvg(days) {
+  const W = 680, H = 210, P = { l: 56, r: 10, t: 12, b: 28 }, n = days.length;
+  let lo = Math.min(0, ...days.map((d) => d.v)), hi = Math.max(0, ...days.map((d) => d.v)); if (hi === lo) hi = lo + 1;
+  const ticks = niceTicks(lo, hi, 4); lo = ticks[0]; hi = ticks[ticks.length - 1];
+  const step = (W - P.l - P.r) / n, bw = Math.max(2, Math.min(26, step * 0.7));
+  const x = (i) => P.l + step * (i + 0.5), y = (v) => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo));
+  return `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Résultat par jour">
+    ${ticks.map((t) => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)" ${t === 0 ? '' : 'stroke-dasharray="2 4"'}/><text x="${P.l - 8}" y="${y(t) + 4}" text-anchor="end">${fmtU(t).replace(' R', '')}</text>`).join('')}
+    ${days.map((d, i) => { const top = Math.min(y(d.v), y(0)), h = Math.max(1, Math.abs(y(d.v) - y(0)));
+      return `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${d.v >= 0 ? 'var(--pos)' : 'var(--neg)'}"><title>${fmtD(parseIso(d.date), { weekday: 'short', day: 'numeric', month: 'short', year: '2-digit' })} : ${fmtU(d.v)} (${d.n} trade${d.n > 1 ? 's' : ''})</title></rect>`; }).join('')}
+    <text x="${P.l}" y="${H - 8}">${fmtD(parseIso(days[0].date), { day: 'numeric', month: 'short', year: '2-digit' })}</text>
+    <text x="${W - P.r}" y="${H - 8}" text-anchor="end">${fmtD(parseIso(days[n - 1].date), { day: 'numeric', month: 'short', year: '2-digit' })}</text></svg></div>`;
+}
+function vDash() {
+  const raw = filteredTrades(true), list = inUnit(raw), missing = raw.length - list.length;
+  if (!raw.length) return `${dashFilters(true)}<section class="panel"><h2>Aucun trade sur cette période</h2><p class="muted">Enregistre un trade ou change de période.</p><button class="btn primary" data-a="tf-new">+ Nouveau trade</button></section>`;
+  const st = tstats(list), days = byDay(list), green = days.filter((d) => d.v > 0).length, sc = tradeScore(list);
+  const ratio = st.avgWin != null && st.avgLoss ? st.avgWin / Math.abs(st.avgLoss) : null;
+  const pts = [{ v: 0, tip: 'Départ' }]; let cum = 0;
+  list.forEach((t, i) => { cum += Number(t.rr) || 0; pts.push({ v: cum, label: t.date, tip: `Trade n° ${i + 1} · ${fmtD(parseIso(t.date), { day: 'numeric', month: 'short', year: '2-digit' })}<br>${fmtU(t.rr)}<br><b>Cumul ${fmtU(cum)}</b>` }); });
+  return `${dashFilters(true)}
+  ${missing && tUnit === '$' ? `<div class="banner">${missing} trade(s) sans montant en $ ne sont pas comptés : indique les points ou le P&L en $ dans le trade.</div>` : ''}
+  ${!list.length ? '<section class="panel"><p class="empty">Aucun trade avec un montant en $. Passe en R ou complète tes trades.</p></section>' : `<div class="stack">
+    <div class="kpis">
+      <div class="kpi"><div class="k">Résultat net</div><div class="v ${rCls(st.total)}">${fmtU(st.total)}</div><div class="d">${st.n} trades</div></div>
+      <div class="kpi"><div class="k">Trades gagnants</div><div class="v">${pct(st.winrate)}</div><div class="d">${st.wins} G · ${st.losses} P · ${st.be} BE</div></div>
+      <div class="kpi"><div class="k">Jours gagnants</div><div class="v">${pct(days.length ? green / days.length : null)}</div><div class="d">${green} / ${days.length} jours</div></div>
+      <div class="kpi"><div class="k">Profit factor</div><div class="v">${st.pf == null ? '–' : st.pf === Infinity ? '∞' : num(st.pf)}</div><div class="d">gains / pertes</div></div>
+      <div class="kpi"><div class="k">Gain moy. / perte moy.</div><div class="v">${ratio == null ? '–' : num(ratio)}</div><div class="d">${st.avgWin == null ? '–' : fmtU(st.avgWin)} / ${st.avgLoss == null ? '–' : fmtU(st.avgLoss)}</div></div>
+      <div class="kpi"><div class="k">Espérance</div><div class="v ${rCls(st.exp)}">${fmtU(st.exp)}</div><div class="d">par trade</div></div></div>
+    <div class="grid">
+      <section class="panel"><div class="panel-h"><h2>Mon score de trading</h2><span class="small muted">sur 100</span></div>
+        ${sc ? `<div class="score-wrap"><div class="big ${sc.score >= 60 ? 'pos-t' : sc.score >= 40 ? '' : 'neg-t'}">${sc.score}</div>${radarSvg(sc.axes)}</div>
+        <div class="tbl-wrap"><table>${sc.axes.map((a) => `<tr><td>${a[0]}</td><td class="n">${a[2]}</td><td class="n">${Math.round(a[1] * 100)}/100</td></tr>`).join('')}</table></div>` : '<p class="empty">Il faut au moins 5 trades pour calculer ton score.</p>'}</section>
+      <section class="panel"><div class="panel-h"><h2>Résultat par jour</h2><span class="small muted">survole une barre</span></div>${barsSvg(days)}</section>
+    </div>
+    <section class="panel"><div class="panel-h"><h2>Courbe cumulée</h2><span class="small muted">Survole ou touche la courbe</span></div>${lineChart('eq', pts, { fmt: fmtU, zero: true })}</section>
+    <section class="panel"><div class="panel-h"><h2>Derniers trades</h2><button class="btn sm" data-a="sub" data-k="trading" data-v="trades">Tout voir</button></div>${[...raw].reverse().slice(0, 6).map(tradeRow).join('')}</section>
+  </div>`}`;
+}
+function calendarHtml(list, month) {
+  const days = new Map(byDay(list).map((d) => [d.date, d])), ym = iso(month).slice(0, 7);
+  const first = new Date(month.getFullYear(), month.getMonth(), 1), last = new Date(month.getFullYear(), month.getMonth() + 1, 0);
+  const inMonth = [...days.values()].filter((d) => d.date.slice(0, 7) === ym);
+  const maxAbs = Math.max(1e-9, ...inMonth.map((d) => Math.abs(d.v)));
+  let html = `<div class="cal">${['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim', 'Sem.'].map((x) => `<div class="cal-h">${x}</div>`).join('')}`;
+  for (let w = mondayOf(first); w <= last; w = addDays(w, 7)) {
+    let wv = 0, wn = 0;
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(w, i), k = iso(d), x = days.get(k), out = k.slice(0, 7) !== ym, j = S.tjournal[k];
+      if (x && !out) { wv += x.v; wn += x.n; }
+      const bg = x && !out ? `background:color-mix(in srgb, ${x.v >= 0 ? 'var(--pos)' : 'var(--neg)'} ${Math.round(14 + (36 * Math.abs(x.v)) / maxAbs)}%, var(--surface))` : '';
+      html += `<button class="cal-d ${out ? 'out' : ''} ${k === iso(new Date()) ? 'today' : ''}" style="${bg}" data-a="day-open" data-d="${k}" ${out ? 'tabindex="-1"' : ''}>
+        <span class="cal-n">${d.getDate()}${j ? '<i class="cal-dot" title="Note de journal"></i>' : ''}</span>${x && !out ? `<span class="cal-v">${fmtU(x.v).replace(' R', 'R').replace(' $', '$')}</span><span class="cal-c">${x.n} tr.</span>` : ''}</button>`;
+    }
+    html += `<div class="cal-w ${rCls(wv)}">${wn ? `<b>${fmtU(wv).replace(' R', 'R').replace(' $', '$')}</b><span>${wn} tr.</span>` : ''}</div>`;
+  }
+  return html + '</div>';
+}
+function vCal() {
+  if (!calMonth) { calMonth = new Date(); calMonth.setDate(1); }
+  const list = inUnit(filteredTrades(false)), ym = iso(calMonth).slice(0, 7), month = list.filter((t) => t.date.slice(0, 7) === ym);
+  const st = tstats(month), days = byDay(month), green = days.filter((d) => d.v > 0).length;
+  const notes = Object.keys(S.tjournal).sort().reverse().slice(0, 8);
+  return `${dashFilters(false)}
+  <section class="panel"><div class="week-nav" style="margin-bottom:10px"><button class="btn" data-a="cal" data-v="-1" aria-label="Mois précédent">←</button><button class="btn" data-a="cal" data-v="0">Ce mois-ci</button><button class="btn" data-a="cal" data-v="1" aria-label="Mois suivant">→</button>
+      <h2 style="margin-left:6px">${cap(calMonth.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }))}</h2>${tradesSorted().length ? '<button class="btn sm" data-a="cal" data-v="last">Dernier trade</button>' : ''}</div>
+    <p class="small muted" style="margin-top:0">${month.length ? `Mois : <b class="${rCls(st.total)}">${fmtU(st.total)}</b> · ${st.n} trades · ${green}/${days.length} jours gagnants.` : 'Aucun trade ce mois-ci.'} Touche un jour pour voir ses trades et écrire ton journal (plan avant la séance, bilan après).</p>
+    <div class="tbl-wrap">${calendarHtml(list, calMonth)}</div></section>
+  <section class="panel" style="margin-top:16px"><h2 style="margin-bottom:6px">Mes dernières notes de journal</h2>
+    ${notes.length ? notes.map((k) => { const j = S.tjournal[k]; return `<button class="trow" data-a="day-open" data-d="${k}"><span class="chip">${fmtD(parseIso(k), { day: 'numeric', month: 'short', year: '2-digit' })}</span><span class="grow">${esc(j.lesson || j.post || j.pre || 'Note')}</span>${j.mood ? `<span class="chip">humeur ${j.mood}/5</span>` : ''}</button>`; }).join('') : '<p class="empty">Aucune note pour l’instant. Touche un jour du calendrier pour écrire la première.</p>'}</section>`;
+}
+function openDay(d) { sheet = { kind: 'day', d, j: clone(S.tjournal[d] || {}) }; renderDay(); }
+function readDay() { const j = sheet.j; [['pre', 'dj-pre'], ['post', 'dj-post'], ['lesson', 'dj-lesson']].forEach(([k, id]) => { const el = document.getElementById(id); if (el) j[k] = el.value; }); }
+function renderDay() {
+  const d = sheet.d, j = sheet.j, list = tradesSorted().filter((t) => t.date === d), st = tstats(list), usd = list.map(pnlOf).filter((v) => v != null);
+  openSheet(`<div class="sheet-h"><h3>${cap(fmtD(parseIso(d), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</h3>${list.length ? `<span class="chip ${st.total > 0 ? 'pos' : st.total < 0 ? 'neg' : ''}">${fmtR(st.total)}${usd.length ? ' · ' + fmtUSD(sum(usd)) : ''}</span>` : ''}</div>
+    ${list.length ? list.map(tradeRow).join('') : '<p class="empty">Aucun trade ce jour-là.</p>'}
+    <button class="btn sm" style="margin-top:8px" data-a="tf-new-day">+ Trade ce jour-là</button>
+    <div class="fl"><span class="lbl">Humeur et énergie</span><div class="seg">${[1, 2, 3, 4, 5].map((v) => `<button class="${j.mood === v ? 'on' : ''}" data-a="day-mood" data-v="${v}">${v}</button>`).join('')}</div></div>
+    <label>Plan avant la séance (biais, niveaux clés, annonces éco)<textarea id="dj-pre">${esc(j.pre || '')}</textarea></label>
+    <label style="margin-top:10px">Bilan après la séance<textarea id="dj-post">${esc(j.post || '')}</textarea></label>
+    <label style="margin-top:10px">Leçon du jour<input id="dj-lesson" value="${esc(j.lesson || '')}" placeholder="Une phrase à retenir"></label>
+    <div class="sheet-actions">${S.tjournal[d] ? '<button class="btn ghost-danger" data-a="day-del">Effacer la note</button>' : ''}<span class="grow"></span><button class="btn" data-a="close">Fermer</button><button class="btn primary" data-a="day-save">Enregistrer</button></div>`);
+}
+function vPlaybook() {
+  const all = tradesSorted(), setups = cfg().setups || [];
+  const card = (s) => { const l = all.filter((t) => t.setup === s.id), st = tstats(l);
+    return `<section class="panel"><div class="ex-card-h"><input data-setup-name="${s.id}" value="${esc(s.name)}" class="grow" aria-label="Nom du setup"><button class="icon-btn" data-a="setup-del" data-id="${s.id}" aria-label="Supprimer">✕</button></div>
+      <div class="kpis" style="grid-template-columns:repeat(4,1fr);margin:10px 0"><div class="kpi"><div class="k">Trades</div><div class="v">${st.n}</div></div><div class="kpi"><div class="k">Winrate</div><div class="v">${pct(st.winrate)}</div></div>
+        <div class="kpi"><div class="k">Total</div><div class="v ${rCls(st.total)}">${fmtR(st.total)}</div></div><div class="kpi"><div class="k">R/trade</div><div class="v ${rCls(st.exp)}">${st.n ? fmtR(st.exp) : '–'}</div></div></div>
+      <label>Mes règles pour ce setup (conditions d’entrée, stop, objectif)<textarea data-setup-rules="${s.id}" placeholder="ex : cassure du plus haut de l’ouverture, retest validé en 1 min, stop sous le retest, objectif 2R">${esc(s.rules || '')}</textarea></label></section>`; };
+  const none = all.filter((t) => !t.setup || !setupName(t.setup));
+  return `<p class="muted" style="margin-top:0">${setups.length === 1 ? 'Ton setup, ses règles et ses résultats réels. Il est appliqué automatiquement à chaque trade.' : 'Tes setups : leurs règles et leurs résultats réels. Choisis le setup de chaque trade dans le formulaire.'}</p>
+    <div class="grid">${setups.map(card).join('')}
+    <section class="panel"><h2>${setups.length === 1 ? 'Un deuxième setup un jour ?' : 'Ajouter un setup'}</h2><div class="row" style="margin-top:8px"><input id="setup-new" class="grow" style="width:auto" placeholder="ex : Ouverture US"><button class="btn" data-a="setup-add">Ajouter</button></div>
+      <p class="small muted">${none.length} trade(s) sans setup.</p>
+      <h2 style="margin-top:16px">Mes erreurs suivies</h2><p class="small muted" style="margin-top:2px">À cocher à l’étape 2 d’un trade. Le rapport « Par erreur » montre ce qu’elles te coûtent.</p>
+      ${(cfg().mistakes || []).map((m) => `<div class="qrow"><input data-mistake-name="${m.id}" value="${esc(m.name)}" aria-label="Erreur"><button class="icon-btn" data-a="mistake-del" data-id="${m.id}" aria-label="Supprimer">✕</button></div>`).join('')}
+      <div class="qrow"><input id="mistake-new" placeholder="Nouvelle erreur"><button class="icon-btn" data-a="mistake-add" aria-label="Ajouter" style="color:var(--accent)">＋</button></div></section></div>`;
+}
+
+/* ---------- Calculateur de taille de position ---------- */
+const calcState = (() => { try { return JSON.parse(lsGet('calc')) || {}; } catch (e) { return {}; } })();
+function riskOfAccount(a) {
+  if (!a) return 100;
+  return a.riskMode === 'pct' ? ((Number(a.balance) || 0) * (Number(a.risk) || 0)) / 100 : Number(a.risk) || 0;
+}
+function calcResult() {
+  const accs = cfg().accounts || [], a = accs.find((x) => x.id === calcState.account) || accs[0];
+  const risk = calcState.risk !== undefined && calcState.risk !== '' ? Number(calcState.risk) : riskOfAccount(a);
+  const stop = Number(calcState.stop) || 0, rr = Number(calcState.rr) || 2;
+  const rows = Object.entries(ASSETS).map(([k, x]) => {
+    const perC = stop * x.pt, n = perC > 0 ? Math.floor((risk / perC) * 10 + 1e-9) / 10 : 0;
+    return { k, name: x.name, perC, n, real: n * perC, tp: stop * rr, gain: n * perC * rr };
+  });
+  return { a, risk, stop, rr, rows };
+}
+function calcOut() {
+  const r = calcResult(), sel = cfg().lastAsset || 'MNQ';
+  if (!r.stop) return '<p class="empty">Indique la taille de ton stop en points.</p>';
+  return `<div class="tbl-wrap"><table><tr><th>Actif</th><th class="n">Contrats</th><th class="n">Risque</th><th class="n">Objectif</th><th class="n">Gain</th></tr>
+    ${r.rows.map((x) => `<tr class="${x.k === sel ? 'calc-sel' : ''}"><td><b>${x.k}</b> <span class="small muted calc-name">${x.name}</span></td>
+      <td class="n"><b class="calc-n">${num(x.n, 1)}</b></td><td class="n">${x.n ? fmtUSD(-x.real).replace('−', '') : '<span class="neg-t small">stop trop large</span>'}</td>
+      <td class="n">${num(x.tp)} pts</td><td class="n pos-t">${x.n ? fmtUSD(x.gain) : '–'}</td></tr>`).join('')}</table></div>
+    <p class="small muted">1 contrat = ${r.rows.map((x) => `${x.k} ${fmtUSD(x.perC).replace('+', '')}`).join(' · ')} pour ${num(r.stop)} pts de stop. Le nombre de contrats est donné au dixième près (sans dépasser ton risque) : à toi de choisir l’arrondi au moment d’entrer.</p>`;
+}
+function vCalc() {
+  const accs = cfg().accounts || [], r = calcResult();
+  return `<div class="grid">
+    <section class="panel"><h2 style="margin-bottom:10px">Avant d’entrer</h2><div class="stack" style="gap:10px">
+      ${accs.length > 1 ? `<label>Compte<select id="calc-account">${accs.map((a) => `<option value="${a.id}" ${r.a && r.a.id === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>` : ''}
+      <div class="f3"><label>Risque ($)<input id="calc-risk" type="number" min="0" step="5" inputmode="decimal" value="${r.risk}"></label>
+        <label>Stop (points)<input id="calc-stop" type="number" min="0" step="0.25" inputmode="decimal" value="${calcState.stop || ''}" placeholder="ex : 20" autofocus></label>
+        <label>Objectif (RR)<input id="calc-rr" type="number" min="0.5" step="0.5" inputmode="decimal" value="${r.rr}"></label></div>
+      <div class="chips">${[5, 10, 15, 20, 30, 40].map((v) => `<button class="chip" data-a="calc-stop" data-v="${v}">${v} pts</button>`).join('')}</div>
+      <div id="calc-out">${calcOut()}</div></div></section>
+    <section class="panel"><h2>${accs.length > 1 ? 'Mes comptes' : 'Mon compte'}</h2><p class="small muted" style="margin-top:2px">Le risque par trade de chaque compte remplit le calculateur. Quand tu auras plusieurs comptes, chaque trade pourra être rangé dans le sien.</p>
+      ${accs.map((a) => `<div class="acc-row"><input data-acc="${a.id}" data-f="name" value="${esc(a.name)}" aria-label="Nom du compte">
+        <label class="small">Solde ($)<input type="number" min="0" step="100" data-acc="${a.id}" data-f="balance" value="${a.balance ?? ''}" placeholder="facultatif"></label>
+        <label class="small">Risque / trade<span class="row" style="flex-wrap:nowrap;gap:4px"><input type="number" min="0" step="0.25" data-acc="${a.id}" data-f="risk" value="${a.risk}"><select data-acc="${a.id}" data-f="riskMode" style="width:auto"><option value="usd" ${a.riskMode !== 'pct' ? 'selected' : ''}>$</option><option value="pct" ${a.riskMode === 'pct' ? 'selected' : ''}>%</option></select></span></label>
+        ${accs.length > 1 ? `<button class="icon-btn" data-a="acc-del" data-id="${a.id}" aria-label="Supprimer">✕</button>` : '<span></span>'}</div>
+        ${a.riskMode === 'pct' && !Number(a.balance) ? '<p class="small neg-t" style="margin:0 0 8px">Indique le solde pour calculer un risque en %.</p>' : ''}`).join('')}
+      <button class="btn" data-a="acc-add">+ Ajouter un compte</button></section></div>`;
+}
+function onCalcInput() {
+  calcState.risk = $('#calc-risk') ? $('#calc-risk').value : calcState.risk;
+  calcState.stop = $('#calc-stop') ? $('#calc-stop').value : calcState.stop;
+  calcState.rr = $('#calc-rr') ? $('#calc-rr').value : calcState.rr;
+  lsSet('calc', JSON.stringify(calcState));
+  const o = $('#calc-out'); if (o) o.innerHTML = calcOut();
 }
 
 /* ---------- Graphique en ligne (avec survol) ---------- */
@@ -823,9 +1089,9 @@ function bindCharts() {
 const draft = () => localDraft || S.config.draft || null;
 function vMuscu() {
   const s = sub.muscu, d = draft();
-  return `${hero('Musculation', d && s === 'seance' ? esc(d.name || 'Séance en cours') : { seance: 'Ma séance', historique: 'Historique', progression: 'Progression', exercices: 'Exercices & programmes' }[s],
-    seg2('muscu', s, [['seance', d ? 'Séance en cours' : 'Séance'], ['historique', 'Historique'], ['progression', 'Progression'], ['exercices', 'Exercices']]))}
-    ${{ seance: vSeance, historique: vHisto, progression: vProg, exercices: vExos }[s]()}`;
+  return `${hero('Musculation', d && s === 'seance' ? esc(d.name || 'Séance en cours') : { seance: 'Ma séance', historique: 'Historique', progression: 'Progression', poids: 'Poids de corps', exercices: 'Exercices & programmes' }[s],
+    seg2('muscu', s, [['seance', d ? 'Séance en cours' : 'Séance'], ['historique', 'Historique'], ['progression', 'Progression'], ['poids', 'Poids'], ['exercices', 'Exercices']]))}
+    ${{ seance: vSeance, historique: vHisto, progression: vProg, poids: vPoids, exercices: vExos }[s]()}`;
 }
 function startPanel() {
   return `<section class="panel"><h2>Commencer une séance</h2><p class="small muted">Les séries sont pré-remplies avec ta dernière performance : corrige-les et coche chaque série terminée pour lancer le repos.</p>
@@ -841,7 +1107,7 @@ function vSeance() {
   return `<section class="panel" style="margin-bottom:14px"><div class="f3" style="align-items:end">
       <label>Nom<input data-dr="name" value="${esc(d.name)}"></label><label>Date<input type="date" data-dr="date" value="${d.date}"></label>
       <label>Repos par défaut<select id="rest-default">${restOpts}</select></label></div>
-      <p class="small muted" style="margin:10px 0 0">Durée : <b class="mono" id="wk-clock">–</b></p></section>
+      <p class="small muted" style="margin:10px 0 0">Durée : <b class="mono" id="wk-clock">–</b>${sb && lsGet('push') !== '1' ? ' · Active les notifications (Plus → Réglages) pour être prévenu à la fin du repos, même écran verrouillé.' : ''}</p></section>
     ${d.exercises.map((e, i) => { const lp = lastPerf(e.exId, d.editId), sg = suggestion(e.exId, lp), def = exDef(e.exId) || {};
       return `<div class="ex-card"><div class="ex-card-h"><b class="grow">${esc(exName(e.exId))}</b>
         <button class="icon-btn" data-a="dr-move" data-i="${i}" data-v="-1" aria-label="Monter">↑</button><button class="icon-btn" data-a="dr-move" data-i="${i}" data-v="1" aria-label="Descendre">↓</button><button class="icon-btn" data-a="dr-ex-del" data-i="${i}" aria-label="Retirer">✕</button></div>
@@ -890,6 +1156,29 @@ function vProg() {
     <section class="panel"><div class="tbl-wrap"><table><tr><th>Date</th><th>Séries</th><th class="n">Volume</th><th class="n">${weighted ? '1RM est.' : 'Max'}</th></tr>
       ${[...rows].reverse().map((r) => `<tr><td>${fmtD(parseIso(r.w.date), { day: 'numeric', month: 'short', year: '2-digit' })}</td><td>${fmtSets(r.e.sets)}</td><td class="n">${weighted ? num(sum(r.e.sets.map((s) => s.reps * s.kg)), 0) + ' kg' : sum(r.e.sets.map((s) => s.reps)) + ' reps'}</td><td class="n">${unit(r.v)}${r.pr ? ' <span class="chip pr">PR</span>' : ''}</td></tr>`).join('')}</table></div></section></div>`;
 }
+function vPoids() {
+  const h = Object.entries(S.body).map(([date, b]) => ({ date, kg: Number(b.kg) })).filter((x) => x.kg > 0).sort((a, b) => a.date.localeCompare(b.date));
+  const last = h[h.length - 1], prev = h[h.length - 2], first = h[0], goal = Number(cfg().bodyGoal) || null;
+  const dkg = (v) => (v == null ? '–' : (v > 0 ? '+' : v < 0 ? '−' : '') + num(Math.abs(v), 1) + ' kg');
+  const weeks = last && first && last.date > first.date ? (parseIso(last.date) - parseIso(first.date)) / (7 * 864e5) : 0;
+  const pace = weeks >= 1 ? (last.kg - first.kg) / weeks : null; // kg par semaine depuis la 1re pesée
+  const left = goal && last ? goal - last.kg : null;
+  const eta = left != null && pace && Math.sign(pace) === Math.sign(left) ? Math.ceil(left / pace) : null;
+  const ago = last ? Math.round((parseIso(iso(new Date())) - parseIso(last.date)) / 864e5) : null;
+  const pts = h.map((x) => ({ v: x.kg, label: x.date, tip: `${fmtD(parseIso(x.date), { weekday: 'short', day: 'numeric', month: 'short' })}<br><b>${num(x.kg, 1)} kg</b>` }));
+  return `<div class="stack"><div class="kpis">
+      <div class="kpi"><div class="k">Poids actuel</div><div class="v">${last ? num(last.kg, 1) + ' kg' : '–'}</div><div class="d">${last ? fmtD(parseIso(last.date), { day: 'numeric', month: 'short' }) : 'aucune pesée'}</div></div>
+      <div class="kpi"><div class="k">Depuis la pesée d’avant</div><div class="v">${prev ? dkg(last.kg - prev.kg) : '–'}</div><div class="d">${prev ? fmtD(parseIso(prev.date), { day: 'numeric', month: 'short' }) : 'la semaine prochaine'}</div></div>
+      <div class="kpi"><div class="k">Rythme</div><div class="v">${pace == null ? '–' : dkg(pace)}</div><div class="d">par semaine${pace == null ? ', après 2 pesées' : ''}</div></div>
+      <div class="kpi"><div class="k">Objectif</div><div class="v">${goal ? num(goal, 1) + ' kg' : '–'}</div><div class="d">${left != null ? (Math.abs(left) < 0.05 ? 'atteint !' : 'reste ' + dkg(left)) : 'à définir ci-dessous'}${eta ? ` · ≈ ${eta} sem.` : ''}</div></div></div>
+    <section class="panel"><h2 style="margin-bottom:8px">Pesée de la semaine</h2>
+      <p class="small muted" style="margin-top:0">Une pesée par semaine, toujours le même jour et dans les mêmes conditions : le matin, à jeun, après être passé aux toilettes. Pour une prise de masse propre, vise environ +0,25 à +0,5 kg par semaine.</p>
+      ${ago != null && ago >= 7 ? `<div class="bad-box">Dernière pesée il y a ${ago} jours : c’est le moment de te peser.</div>` : ''}
+      <div class="row"><input id="bw-date" type="date" value="${iso(new Date())}" style="width:auto"><input id="bw-kg" type="number" step="0.1" min="30" max="250" inputmode="decimal" placeholder="kg" style="width:100px"><button class="btn primary" data-a="bw-add">Enregistrer</button></div>
+      <div class="row" style="margin-top:12px"><label style="flex-direction:row;align-items:center;gap:8px">Objectif (kg)<input id="bw-goal" type="number" step="0.5" inputmode="decimal" value="${goal || ''}" style="width:90px"></label></div></section>
+    <section class="panel"><h2 style="margin-bottom:8px">Évolution</h2>${pts.length > 1 ? lineChart('bw', pts, { fmt: (v) => num(v, 1) + ' kg', zero: false }) : '<p class="empty">La courbe apparaîtra dès ta 2e pesée.</p>'}
+      ${[...h].reverse().slice(0, 12).map((x) => `<div class="item"><span class="grow">${cap(fmtD(parseIso(x.date), { weekday: 'long', day: 'numeric', month: 'long' }))}</span><span class="mono">${num(x.kg, 1)} kg</span><button class="icon-btn" data-a="bw-del" data-d="${x.date}" aria-label="Supprimer">✕</button></div>`).join('')}</section></div>`;
+}
 function vExos() {
   const c = cfg();
   return `<div class="grid"><section class="panel"><h2>Mes exercices</h2><p class="small muted">La fourchette de reps sert aux suggestions de charge : quand tu atteins le haut sur toutes les séries, l’appli te propose d’ajouter le pas indiqué.</p>
@@ -909,40 +1198,6 @@ function renderRest() {
   const left = rest.end - Date.now();
   el.hidden = false; el.classList.toggle('over', left <= 0);
   el.innerHTML = `<span class="small">${left > 0 ? 'Repos' : 'C’est reparti'}</span><span class="t">${left > 0 ? mmss(left) : '+' + mmss(-left)}</span><button data-a="rest-add" data-v="-15">−15 s</button><button data-a="rest-add" data-v="15">+15 s</button><button data-a="rest-stop" aria-label="Fermer le minuteur">✕</button>`;
-}
-
-/* ---------- Ping ---------- */
-function vPing() {
-  const s = sub.ping;
-  return `${hero('Ping-pong', s === 'matchs' ? 'Mes matchs' : 'Classement & progrès', `<div class="row">${seg2('ping', s, [['matchs', 'Matchs'], ['classement', 'Classement']])}<button class="btn primary" data-a="match-new">+ Match</button></div>`)}${s === 'matchs' ? vMatchs() : vClassement()}`;
-}
-function pingStats(list) { const w = list.filter((m) => m.result === 'V').length; return { n: list.length, w, rate: list.length ? w / list.length : null }; }
-function vMatchs() {
-  const list = matchesSorted(), me = myPoints();
-  if (!list.length) return `<section class="panel"><h2>Aucun match enregistré</h2><p class="muted">Note chaque match (championnat, tournoi ou entraînement) : adversaire, ses points, le score et ce que tu en retiens.</p><button class="btn primary" data-a="match-new">Enregistrer un match</button></section>`;
-  const st = pingStats(list), season = pingStats(list.filter((m) => m.comp !== 'Entraînement'));
-  const bracket = (m) => { if (!me || !m.oppPoints) return null; const d = m.oppPoints - me; return d > 100 ? 'Mieux classés (+100 pts et plus)' : d < -100 ? 'Moins bien classés (−100 pts et moins)' : 'Classement proche (±100 pts)'; };
-  const tbl = (title, groups) => groups.length ? `<section class="panel"><h2 style="margin-bottom:8px">${title}</h2><div class="tbl-wrap"><table><tr><th></th><th class="n">Matchs</th><th class="n">Victoires</th><th class="n">%</th></tr>${groups.map(([k, l]) => { const x = pingStats(l); return `<tr><td>${esc(k)}</td><td class="n">${x.n}</td><td class="n">${x.w}</td><td class="n">${pct(x.rate)}</td></tr>`; }).join('')}</table></div></section>` : '';
-  return `<div class="stack"><div class="kpis">
-      <div class="kpi"><div class="k">Matchs</div><div class="v">${st.n}</div><div class="d">${st.w} V · ${st.n - st.w} D</div></div>
-      <div class="kpi"><div class="k">Victoires</div><div class="v">${pct(st.rate)}</div><div class="d">hors entraînement : ${pct(season.rate)}</div></div>
-      <div class="kpi"><div class="k">Mes points</div><div class="v">${me ?? '–'}</div><div class="d">onglet Classement</div></div></div>
-    <div class="grid">${tbl('Selon le classement adverse', groupBy(list, bracket, ['Mieux classés (+100 pts et plus)', 'Classement proche (±100 pts)', 'Moins bien classés (−100 pts et moins)']))}${tbl('Par type de match', groupBy(list, (m) => m.comp, COMPS))}</div>
-    <section class="panel">${list.map((m) => `<button class="trow" data-a="match-open" data-id="${m.id}"><span class="chip ${m.result === 'V' ? 'pos' : 'neg'}">${m.result === 'V' ? 'Victoire' : 'Défaite'}</span><span class="mono">${esc(m.score || '')}</span>
-      <span class="grow"><b>${esc(m.opponent || 'Adversaire')}</b>${m.oppPoints ? ` <span class="muted small">· ${m.oppPoints} pts</span>` : ''}<div class="small muted">${fmtD(parseIso(m.date), { day: 'numeric', month: 'short', year: '2-digit' })} · ${esc(m.comp || '')}${m.notes ? ' · ' + esc(m.notes) : ''}</div></span></button>`).join('')}</section></div>`;
-}
-function vClassement() {
-  const p = cfg().ping || { history: [], focus: [] }, h = [...(p.history || [])].sort((a, b) => a.date.localeCompare(b.date));
-  const pts = h.map((x) => ({ v: x.points, label: x.date, tip: `${fmtD(parseIso(x.date), { day: 'numeric', month: 'short', year: 'numeric' })}<br><b>${x.points} points</b>` }));
-  const diff = h.length > 1 ? h[h.length - 1].points - h[0].points : null;
-  return `<div class="grid"><section class="panel"><div class="panel-h"><h2>Mes points</h2>${diff != null ? `<span class="chip ${diff >= 0 ? 'pos' : 'neg'}">${diff >= 0 ? '+' : ''}${diff} pts depuis le début</span>` : ''}</div>
-      <div class="big">${h.length ? h[h.length - 1].points : '–'}</div>
-      ${pts.length > 1 ? lineChart('pts', pts, { fmt: (v) => num(v, 0), zero: false }) : '<p class="empty">Ajoute tes points à chaque nouvelle phase ou mise à jour mensuelle pour voir ta courbe.</p>'}
-      <div class="row" style="margin-top:10px"><input id="pts-date" type="date" value="${iso(new Date())}" style="width:auto"><input id="pts-val" type="number" inputmode="numeric" placeholder="Points" style="width:110px"><button class="btn" data-a="pts-add">Ajouter</button></div>
-      ${[...h].reverse().slice(0, 6).map((x, i) => `<div class="item"><span class="grow">${fmtD(parseIso(x.date), { day: 'numeric', month: 'long', year: 'numeric' })}</span><span class="mono">${x.points} pts</span><button class="icon-btn" data-a="pts-del" data-i="${h.length - 1 - i}" aria-label="Supprimer">✕</button></div>`).join('')}</section>
-    <section class="panel"><h2 style="margin-bottom:6px">Points à travailler</h2><p class="small muted" style="margin-top:0">À relire avant chaque entraînement.</p>
-      ${(p.focus || []).map((f, i) => `<div class="item"><span class="grow">${esc(f)}</span><button class="icon-btn" data-a="focus-del" data-i="${i}" aria-label="Supprimer">✕</button></div>`).join('') || '<p class="empty">Rien pour l’instant.</p>'}
-      <div class="row" style="margin-top:10px"><input id="focus-new" class="grow" style="width:auto" placeholder="ex : Topspin revers sur balle coupée"><button class="btn" data-a="focus-add">Ajouter</button></div></section></div>`;
 }
 
 /* ---------- Études ---------- */
@@ -1014,7 +1269,6 @@ function vRevue() {
   const done = weekMinutes(monday);
   const trades = tradesSorted().filter((t) => t.date >= from && t.date <= to && t.source !== 'backtest'), st = tstats(trades);
   const works = workoutsSorted().filter((w) => w.date >= from && w.date <= to);
-  const matches = matchesSorted().filter((m) => m.date >= from && m.date <= to), ps = pingStats(matches);
   const tDone = tasksList().filter((t) => t.done && t.doneAt && t.doneAt >= monday.getTime() && t.doneAt < next.getTime()).length;
   const tLate = tasksList().filter((t) => !t.done && t.due && t.due < iso(new Date())).length;
   const nextExams = allEvents().filter((e) => isExam(e) && e.start >= next.getTime() && e.start < addDays(next, 7).getTime());
@@ -1027,7 +1281,6 @@ function vRevue() {
     <section class="panel"><h2 style="margin-bottom:10px">En chiffres</h2><div class="kpis">
       <div class="kpi"><div class="k">Trades réels</div><div class="v">${st.n}</div><div class="d ${rCls(st.total)}">${fmtR(st.total)} · plan ${pct(st.plan)}</div></div>
       <div class="kpi"><div class="k">Séances muscu</div><div class="v">${works.length}</div><div class="d">${sum(works.map((w) => (w.exercises || []).reduce((s, e) => s + e.sets.length, 0)))} séries</div></div>
-      <div class="kpi"><div class="k">Matchs de ping</div><div class="v">${ps.n}</div><div class="d">${ps.w} V · ${ps.n - ps.w} D</div></div>
       <div class="kpi"><div class="k">Tâches terminées</div><div class="v">${tDone}</div><div class="d">${tLate} en retard</div></div></div></section>
     <section class="panel"><h2 style="margin-bottom:6px">Semaine suivante</h2>
       <p class="small muted" style="margin-top:0">${fmtH(edtMinutes(next))} de cours prévues.</p>
@@ -1068,6 +1321,7 @@ function vReglages() {
   return `<div class="grid">
     <section class="panel" id="edt-settings"><h2>Emploi du temps (UPPlanning)</h2>
       ${info ? `<div class="ok-box">${info.count} cours, jusqu’à la semaine du ${fmtD(parseIso(info.to), { day: 'numeric', month: 'short' })}. ${info.auto ? 'Mise à jour automatique' : 'Import manuel'} : ${fmtD(new Date(info.last), { day: 'numeric', month: 'short' })} à ${hm(info.last)}.</div>` : '<div class="warn-box">Aucun emploi du temps pour l’instant.</div>'}
+      ${edtError ? `<div class="warn-box">Mise à jour automatique en échec : ${esc(edtError)}</div>` : ''}
       <p class="small muted">${sb ? 'Ton emploi du temps se recharge tout seul toutes les 6 heures depuis UPPlanning.' : 'Active la synchronisation pour la mise à jour automatique, ou importe un fichier .ics.'}</p>
       <div class="row" style="margin:10px 0">${sb ? '<button class="btn primary" data-a="edt-refresh">Mettre à jour maintenant</button>' : ''}<button class="btn" data-a="ics-import">Importer un fichier .ics</button></div>
       <label>Masquer les cours contenant (séparés par des virgules)<input data-cfg="edtHide" value="${esc(c.edtHide)}" placeholder="ex : Allemand, Italien, TPA"></label></section>
@@ -1117,16 +1371,18 @@ function openBlock(id, day) {
 }
 
 /* ---- Trade ---- */
-const newTrade = () => ({ date: iso(new Date()), time: hm(Date.now()), asset: cfg().lastAsset || 'MNQ', photos: [], source: 'reel', order: '', trend: '', result: '', rr: '', contracts: '', points: '', answers: {}, emotion: '', note: '' });
+const newTrade = () => ({ date: iso(new Date()), time: hm(Date.now()), setup: (cfg().setups || []).length === 1 ? cfg().setups[0].id : '', account: cfg().lastAccount || ((cfg().accounts || [])[0] || {}).id || '', asset: cfg().lastAsset || 'MNQ', photos: [], source: 'reel', order: '', trend: '', result: '', rr: '', contracts: '', points: '', answers: {}, emotion: '', note: '' });
 function openTrade(id) {
   const t = id ? clone(S.trades[id]) : newTrade(); if (!t) return;
   t.answers = t.answers || {}; t.source = t.source || 'reel'; t.asset = assetOf(t); t.photos = t.photos || [];
-  ['rr', 'contracts', 'points'].forEach((k) => { if (t[k] == null) t[k] = ''; });
+  ['rr', 'contracts', 'points', 'pnl'].forEach((k) => { if (t[k] == null) t[k] = ''; });
+  t.mistakes = t.mistakes || []; t.setup = t.setup || '';
   sheet = { kind: 'trade', step: 1, id: id || null, t, err: '' }; renderTrade();
 }
 function readTrade() {
   const t = sheet && sheet.t; if (!t) return;
   ['date', 'time', 'rr', 'contracts', 'points'].forEach((k) => { const el = document.getElementById('tf-' + k); if (el) t[k] = el.value; });
+  const u = document.getElementById('tf-usd'); if (u) t.pnl = u.value;
   const n = document.getElementById('tf-note'); if (n) t.note = n.value;
 }
 function pnlText(t) {
@@ -1159,6 +1415,9 @@ function renderTrade() {
       <div class="f3"><label>RR obtenu<input id="tf-rr" type="number" step="0.1" inputmode="decimal" value="${t.rr}" placeholder="ex : 2 ou -1"></label>
         <label>Contrats<input id="tf-contracts" type="number" min="1" inputmode="numeric" value="${t.contracts}" placeholder="1"></label>
         <label>Points<input id="tf-points" type="number" step="0.25" inputmode="decimal" value="${t.points}" placeholder="facultatif"></label></div>
+      <label style="margin-top:10px">P&L en $ (frais compris, facultatif)<input id="tf-usd" type="number" step="0.01" inputmode="decimal" value="${t.pnl}" placeholder="calculé avec les points si vide"></label>
+      ${(cfg().setups || []).length > 1 ? `<div class="fl"><span class="lbl">Setup (playbook)</span>${seg('setup', [['', 'Aucun'], ...cfg().setups.map((x) => [x.id, esc(x.name)])])}</div>` : ''}
+      ${(cfg().accounts || []).length > 1 ? `<div class="fl"><span class="lbl">Compte</span>${seg('account', cfg().accounts.map((x) => [x.id, esc(x.name)]))}</div>` : ''}
       <p class="small muted" id="tf-pnl">${pnlText(t)}</p>
       <div class="fl"><span class="lbl">Photos du graphique</span>${photoStrip(t.photos, true)}
         ${sb ? `<label class="btn sm" style="margin-top:8px">${sheet.uploading ? 'Envoi en cours…' : '+ Ajouter une photo'}<input type="file" id="tf-photo-input" accept="image/*" multiple hidden></label>` : '<p class="small muted">Les photos nécessitent la synchronisation.</p>'}</div>
@@ -1168,6 +1427,7 @@ function renderTrade() {
     openSheet(`<div class="sheet-h"><h3>As-tu suivi ton plan ?</h3><span class="chip ${t.result === 'Gain' ? 'pos' : t.result === 'Perte' ? 'neg' : ''}">${fmtR(Number(t.rr))}</span></div>${steps}
       <p class="small muted" style="margin:0">Réponds honnêtement : c’est ce qui rend tes statistiques utiles.</p>
       ${cfg().questions.map((q, i) => `<div class="q"><p>${i + 1}. ${esc(q.text)}</p><div class="seg yn"><button class="${t.answers[q.id] === true ? 'on yes' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="1">Oui</button><button class="${t.answers[q.id] === false ? 'on no' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="0">Non</button></div></div>`).join('')}
+      <div class="fl"><span class="lbl">Erreurs commises (facultatif)</span><div class="chips">${(cfg().mistakes || []).map((m) => `<button class="chip ${t.mistakes.includes(m.id) ? 'on' : ''}" data-a="tf-mistake" data-v="${m.id}">${esc(m.name)}</button>`).join('')}</div></div>
       <div class="fl"><span class="lbl">Ton état émotionnel pendant le trade</span><div class="chips">${EMOTIONS.map((e) => `<button class="chip ${t.emotion === e ? 'on' : ''}" data-a="tf-set" data-k="emotion" data-v="${e}">${e}</button>`).join('')}</div></div>
       <label>Note (ce que tu as vu, ce que tu retiens)<textarea id="tf-note">${esc(t.note || '')}</textarea></label><p class="err">${esc(sheet.err)}</p>
       <div class="sheet-actions"><button class="btn" data-a="tf-back">Retour</button><span class="grow"></span><button class="btn primary" data-a="tf-save">Enregistrer le trade</button></div>`);
@@ -1236,24 +1496,6 @@ function showPhoto(p) {
   v.hidden = false;
 }
 
-/* ---- Match de ping ---- */
-function openMatch(id) {
-  const m = id ? clone(S.matches[id]) : { date: iso(new Date()), opponent: '', oppPoints: '', result: '', score: '', comp: 'Championnat', notes: '' };
-  sheet = { kind: 'match', id, m }; renderMatch();
-}
-function readMatch() { const m = sheet.m; ['date', 'opponent', 'oppPoints', 'notes'].forEach((k) => { const el = document.getElementById('m-' + k); if (el) m[k] = el.value; }); }
-function renderMatch() {
-  const m = sheet.m, seg = (k, opts, extra = '') => `<div class="seg ${extra}">${opts.map(([v, l]) => `<button type="button" class="${m[k] === v ? 'on' + (k === 'result' ? (v === 'V' ? ' yes' : ' no') : '') : ''}" data-a="m-set" data-k="${k}" data-v="${v}">${l}</button>`).join('')}</div>`;
-  openSheet(`<h3>${sheet.id ? 'Modifier le match' : 'Nouveau match'}</h3>
-    <div class="f2" style="margin-top:10px"><label>Date<input id="m-date" type="date" value="${m.date}"></label><label>Points adverses<input id="m-oppPoints" type="number" inputmode="numeric" value="${m.oppPoints}" placeholder="ex : 850"></label></div>
-    <label style="margin-top:10px">Adversaire<input id="m-opponent" value="${esc(m.opponent)}" placeholder="Nom ou club"></label>
-    <div class="fl"><span class="lbl">Résultat</span>${seg('result', [['V', 'Victoire'], ['D', 'Défaite']], 'yn')}</div>
-    <div class="fl"><span class="lbl">Score en sets</span>${seg('score', SCORES.map((s) => [s, s]))}</div>
-    <div class="fl"><span class="lbl">Type</span>${seg('comp', COMPS.map((c) => [c, c]))}</div>
-    <label>Ce que je retiens<textarea id="m-notes" placeholder="Ce qui a marché, ce qui a coincé…">${esc(m.notes || '')}</textarea></label><p class="err">${esc(sheet.err || '')}</p>
-    <div class="sheet-actions">${sheet.id ? '<button class="btn ghost-danger" data-a="m-del">Supprimer</button>' : ''}<span class="grow"></span><button class="btn" data-a="close">Annuler</button><button class="btn primary" data-a="m-save">Enregistrer</button></div>`);
-}
-
 /* ---- Fin de séance ---- */
 function openFinish() {
   const d = draft(), mins = d.startedAt ? Math.max(1, Math.round((Date.now() - d.startedAt) / 60000)) : 60;
@@ -1280,7 +1522,26 @@ function beep(n = 3) {
   } catch (e) {}
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
 }
-function startRest(seconds) { rest = { end: Date.now() + seconds * 1000, beeped: false }; renderRest(); }
+function startRest(seconds) { rest = { end: Date.now() + seconds * 1000, beeped: false }; renderRest(); scheduleRestPush(); }
+/* Notification « repos terminé » envoyée par Supabase uniquement à cet appareil, même écran verrouillé. */
+let ownEndpoint;
+async function getOwnEndpoint() {
+  if (ownEndpoint !== undefined) return ownEndpoint;
+  try { const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription(); ownEndpoint = sub ? sub.endpoint : null; } catch (e) { ownEndpoint = null; }
+  return ownEndpoint;
+}
+function nextSetLabel() {
+  const d = draft(); if (!d) return '';
+  for (const e of d.exercises) { const i = e.sets.findIndex((x) => !x.done); if (i >= 0) return `${exName(e.exId)} · série ${i + 1}`; }
+  return 'Séance terminée ? Pense à l’enregistrer.';
+}
+async function scheduleRestPush() {
+  if (!sb || !user || !rest || lsGet('push') !== '1') return;
+  const ep = await getOwnEndpoint(); if (!ep || !rest) return;
+  const { error } = await sb.from('reminders').upsert({ user_id: user.id, task_id: 'rest-' + DEVICE, title: 'Repos terminé', body: 'C’est reparti : ' + nextSetLabel(), remind_at: new Date(rest.end).toISOString(), sent_at: null, endpoint: ep });
+  if (error) console.warn('Notification de repos :', error.message);
+}
+function cancelRestPush() { if (sb && user) sb.from('reminders').delete().match({ user_id: user.id, task_id: 'rest-' + DEVICE }).then(() => {}); }
 
 /* =========================================================
    Actions
@@ -1305,7 +1566,7 @@ function stopTimer(logIt) {
 const A = {
   close: () => closeSheet(),
   'confirm-yes': () => { const f = confirmFn; closeSheet(); if (f) f(); },
-  sub: (el) => { sub[el.dataset.k] = el.dataset.v; lsSet('sub-' + el.dataset.k, el.dataset.v); render(); },
+  sub: (el) => { if (el.dataset.k === 'unit') { tUnit = el.dataset.v; lsSet('tunit', tUnit); render(); return; } sub[el.dataset.k] = el.dataset.v; lsSet('sub-' + el.dataset.k, el.dataset.v); render(); },
   signup: () => doAuth(true),
   logout: () => askConfirm('Te déconnecter de cet appareil ?', 'Se déconnecter', async () => { await sb.auth.signOut(); user = null; loaded = false; S = emptyS(); showLogin(); }),
   theme: () => { const cur = lsGet('theme') || 'auto', nxt = cur === 'auto' ? 'dark' : cur === 'dark' ? 'light' : 'auto'; applyTheme(nxt); toast({ auto: 'Thème automatique', dark: 'Thème sombre', light: 'Thème clair' }[nxt]); },
@@ -1370,6 +1631,28 @@ const A = {
   'clear-done': () => askConfirm('Effacer toutes les tâches terminées ?', 'Effacer', () => Object.entries(S.tasks).forEach(([id, t]) => { if (t.done) { if (t.auto) put('tasks', id, { ...t, hidden: true }); else del('tasks', id); syncReminder(id, null); } })),
 
   'tf-new': () => openTrade(null),
+  'bw-add': () => { const kg = Number(String($('#bw-kg').value).replace(',', '.')), d = $('#bw-date').value; if (!(kg > 20 && kg < 300) || !d) { toast('Indique un poids valide en kg.'); return; } put('body', d, { kg: Math.round(kg * 10) / 10, updatedAt: Date.now() }); toast(`${num(kg, 1)} kg enregistrés.`); },
+  'bw-del': (el) => askConfirm('Supprimer cette pesée ?', 'Supprimer', () => del('body', el.dataset.d)),
+  'calc-stop': (el) => { $('#calc-stop').value = el.dataset.v; onCalcInput(); },
+  'acc-add': () => setCfg((c) => { (c.accounts = c.accounts || DEFAULT_ACCOUNTS()).push({ id: uid(), name: 'Nouveau compte', balance: null, riskMode: 'usd', risk: 100 }); }),
+  'acc-del': (el) => askConfirm('Supprimer ce compte ? Ses trades restent enregistrés.', 'Supprimer', () => setCfg((c) => { c.accounts = c.accounts.filter((a) => a.id !== el.dataset.id); })),
+  'tf-new-day': () => { const d = sheet.d; openTrade(null); sheet.t.date = d; renderTrade(); },
+  'tf-mistake': (el) => { readTrade(); const m = sheet.t.mistakes, v = el.dataset.v; sheet.t.mistakes = m.includes(v) ? m.filter((x) => x !== v) : [...m, v]; renderTrade(); },
+  cal: (el) => {
+    const v = el.dataset.v;
+    if (v === '0') { calMonth = new Date(); calMonth.setDate(1); }
+    else if (v === 'last') { const l = tradesSorted(); if (l.length) calMonth = parseIso(l[l.length - 1].date.slice(0, 8) + '01'); }
+    else calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + Number(v), 1);
+    render();
+  },
+  'day-open': (el) => openDay(el.dataset.d),
+  'day-mood': (el) => { readDay(); sheet.j.mood = Number(el.dataset.v); renderDay(); },
+  'day-save': () => { readDay(); const j = sheet.j; put('tjournal', sheet.d, { pre: j.pre || '', post: j.post || '', lesson: j.lesson || '', mood: j.mood || null, updatedAt: Date.now() }); closeSheet(); toast('Journal enregistré.'); },
+  'day-del': () => { const d = sheet.d; askConfirm('Effacer la note de ce jour ?', 'Effacer', () => del('tjournal', d)); },
+  'setup-add': () => { const v = $('#setup-new').value.trim(); if (v) setCfg((c) => { (c.setups = c.setups || []).push({ id: uid(), name: v, rules: '' }); }); },
+  'setup-del': (el) => askConfirm('Supprimer ce setup ? Les trades associés passent en « Sans setup ».', 'Supprimer', () => setCfg((c) => { c.setups = c.setups.filter((x) => x.id !== el.dataset.id); })),
+  'mistake-add': () => { const v = $('#mistake-new').value.trim(); if (v) setCfg((c) => { (c.mistakes = c.mistakes || []).push({ id: uid(), name: v }); }); },
+  'mistake-del': (el) => askConfirm('Supprimer cette erreur de la liste ?', 'Supprimer', () => setCfg((c) => { c.mistakes = c.mistakes.filter((x) => x.id !== el.dataset.id); })),
   'tf-open': (el) => openTrade(el.dataset.id),
   'tf-set': (el) => {
     readTrade(); const t = sheet.t, k = el.dataset.k, v = el.dataset.v;
@@ -1400,7 +1683,10 @@ const A = {
     const answers = {}; qs.forEach((q) => { answers[q.id] = t.answers[q.id]; });
     const doc = { date: t.date, time: t.time, asset: assetOf(t), photos: t.photos || [], source: t.source || 'reel', order: t.order, trend: t.trend, result: t.result, rr: Number(t.rr) || 0,
       contracts: Number(t.contracts) || null, points: t.points === '' ? null : Number(t.points), answers, planScore: qs.length ? qs.filter((q) => answers[q.id]).length / qs.length : null,
-      emotion: t.emotion || '', note: (t.note || '').trim(), updatedAt: Date.now() };
+      emotion: t.emotion || '', note: (t.note || '').trim(), setup: t.setup || '', mistakes: t.mistakes || [], updatedAt: Date.now() };
+    doc.pnl = t.pnl !== '' && t.pnl != null && !isNaN(Number(t.pnl)) ? Number(t.pnl) : pnlOf({ ...doc, pnl: null });
+    doc.account = t.account || ((cfg().accounts || [])[0] || {}).id || '';
+    if ((cfg().accounts || []).length > 1 && cfg().lastAccount !== doc.account) setCfg((c) => { c.lastAccount = doc.account; });
     const id = sheet.id || sheet.tradeId || uid();
     put('trades', id, doc);
     if ((sheet.removed || []).length && sb) sb.storage.from(PHOTO_BUCKET).remove(sheet.removed);
@@ -1458,8 +1744,8 @@ const A = {
     closeSheet(); sub.muscu = 'historique'; render();
     toast(prs.length ? `Séance enregistrée. Nouveau record : ${prs.join(', ')} !` : 'Séance enregistrée.');
   },
-  'rest-add': (el) => { if (rest) { rest.end += Number(el.dataset.v) * 1000; rest.beeped = rest.end <= Date.now(); renderRest(); } },
-  'rest-stop': () => { rest = null; renderRest(); },
+  'rest-add': (el) => { if (rest) { rest.end += Number(el.dataset.v) * 1000; rest.beeped = rest.end <= Date.now(); renderRest(); scheduleRestPush(); } },
+  'rest-stop': () => { rest = null; renderRest(); cancelRestPush(); },
   'ex-add': () => { const name = $('#new-ex').value.trim(); if (name) setCfg((c) => { c.exercises.push({ id: uid(), name, group: $('#new-ex-g').value.trim() || 'Autres', repMin: 8, repMax: 12, step: 2.5 }); }); },
   'ex-del': (el) => askConfirm(`Supprimer « ${exName(el.dataset.id)} » ? L’historique de ses séances est conservé.`, 'Supprimer', () => setCfg((c) => { c.exercises = c.exercises.filter((e) => e.id !== el.dataset.id); c.templates.forEach((t) => { t.exIds = t.exIds.filter((x) => x !== el.dataset.id); }); })),
   'tpl-add': () => setCfg((c) => { c.templates.push({ id: uid(), name: 'Nouveau programme', exIds: [] }); }),
@@ -1467,20 +1753,6 @@ const A = {
   'tpl-ex-add': (el) => { const v = $('#tpl-add-' + el.dataset.id).value; setCfg((c) => { c.templates.find((t) => t.id === el.dataset.id).exIds.push(v); }); },
   'tpl-ex-del': (el) => setCfg((c) => { c.templates.find((t) => t.id === el.dataset.id).exIds.splice(+el.dataset.i, 1); }),
 
-  'match-new': () => openMatch(null),
-  'match-open': (el) => openMatch(el.dataset.id),
-  'm-set': (el) => { readMatch(); sheet.m[el.dataset.k] = el.dataset.v; if (el.dataset.k === 'score') sheet.m.result = Number(el.dataset.v[0]) > Number(el.dataset.v[2]) ? 'V' : 'D'; renderMatch(); },
-  'm-save': () => {
-    readMatch(); const m = sheet.m;
-    if (!m.result) { sheet.err = 'Indique le résultat du match.'; renderMatch(); return; }
-    put('matches', sheet.id || uid(), { date: m.date, opponent: m.opponent.trim(), oppPoints: m.oppPoints === '' ? null : Number(m.oppPoints), result: m.result, score: m.score, comp: m.comp, notes: (m.notes || '').trim() });
-    closeSheet(); toast(m.result === 'V' ? 'Victoire enregistrée.' : 'Match enregistré.');
-  },
-  'm-del': () => { const id = sheet.id; askConfirm('Supprimer ce match ?', 'Supprimer', () => del('matches', id)); },
-  'pts-add': () => { const v = Number($('#pts-val').value), d = $('#pts-date').value; if (v > 0 && d) setCfg((c) => { c.ping = c.ping || { history: [], focus: [] }; c.ping.history = (c.ping.history || []).filter((x) => x.date !== d).concat({ date: d, points: v }); }); },
-  'pts-del': (el) => setCfg((c) => { const h = [...c.ping.history].sort((a, b) => a.date.localeCompare(b.date)); h.splice(+el.dataset.i, 1); c.ping.history = h; }),
-  'focus-add': () => { const v = $('#focus-new').value.trim(); if (v) setCfg((c) => { c.ping = c.ping || { history: [], focus: [] }; c.ping.focus = (c.ping.focus || []).concat(v); }); },
-  'focus-del': (el) => setCfg((c) => { c.ping.focus.splice(+el.dataset.i, 1); }),
 
   'note-add': (el) => {
     const sid = el.dataset.id, v = Number(String($('#nv-' + sid).value).replace(',', '.')), outOf = Number($('#no-' + sid).value) || 20, coef = Number($('#nc-' + sid).value) || 1;
@@ -1533,7 +1805,7 @@ document.addEventListener('submit', (e) => { if (e.target.id === 'login-form') {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#sheet-wrap').hidden) closeSheet();
   if (e.key !== 'Enter' || e.target.tagName === 'TEXTAREA') return;
-  const map = { 'quick-task': 'quick-task', 'man-min': 'man-add', 't-title': 'task-add', 'new-q': 'q-add', 'new-ex': 'ex-add', 'focus-new': 'focus-add', 'pts-val': 'pts-add', 'sub-new': 'sub-add' };
+  const map = { 'bw-kg': 'bw-add', 'setup-new': 'setup-add', 'mistake-new': 'mistake-add', 'quick-task': 'quick-task', 'man-min': 'man-add', 't-title': 'task-add', 'new-q': 'q-add', 'new-ex': 'ex-add', 'sub-new': 'sub-add' };
   if (map[e.target.id]) { e.preventDefault(); A[map[e.target.id]](); }
   else if (e.target.id && e.target.id.startsWith('nv-')) { e.preventDefault(); A['note-add']({ dataset: { id: e.target.id.slice(3) } }); }
 });
@@ -1541,6 +1813,7 @@ document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.ex !== undefined && el.dataset.f) { mutDraft((d) => { d.exercises[+el.dataset.ex].sets[+el.dataset.set][el.dataset.f] = el.value; }, false); return; }
   if (el.dataset.dr) { mutDraft((d) => { d[el.dataset.dr] = el.value; }, false); return; }
+  if (['calc-risk', 'calc-stop', 'calc-rr'].includes(el.id)) { onCalcInput(); return; }
   if (['tf-points', 'tf-contracts', 'tf-rr'].includes(el.id) && sheet && sheet.kind === 'trade') { readTrade(); const p = $('#tf-pnl'); if (p) p.textContent = pnlText(sheet.t); }
 });
 document.addEventListener('change', (e) => {
@@ -1556,6 +1829,9 @@ document.addEventListener('change', (e) => {
     const v = ['repMin', 'repMax'].includes(d.exf) ? Math.max(1, Number(el.value) || 1) : el.value.trim();
     if (v !== '') setCfg((c) => { const x = c.exercises.find((y) => y.id === d.id); if (x) x[d.exf] = v; });
   }
+  else if (d.setupName) { const v = el.value.trim(); if (v) setCfg((c) => { const x = c.setups.find((y) => y.id === d.setupName); if (x) x.name = v; }); }
+  else if (d.setupRules) { setCfg((c) => { const x = c.setups.find((y) => y.id === d.setupRules); if (x) x.rules = el.value; }); }
+  else if (d.mistakeName) { const v = el.value.trim(); if (v) setCfg((c) => { const x = c.mistakes.find((y) => y.id === d.mistakeName); if (x) x.name = v; }); }
   else if (d.tplname) { const v = el.value.trim(); if (v) setCfg((c) => { const x = c.templates.find((y) => y.id === d.tplname); if (x) x.name = v; }); }
   else if (d.coef) { const v = Math.max(0, Number(el.value) || 0); setCfg((c) => { const s = c.subjects.find((x) => x.id === d.coef); if (s) { s.coefs = s.coefs || {}; s.coefs[d.ue] = v; } }); }
   else if (d.subname) { const v = el.value.trim(); if (v) setCfg((c) => { const s = c.subjects.find((x) => x.id === d.subname); if (s) s.name = v; }); }
@@ -1565,6 +1841,14 @@ document.addEventListener('change', (e) => {
   else if (el.id === 'f-order') { fOrder = el.value; render(); }
   else if (el.id === 'f-source') { fSource = el.value; render(); }
   else if (el.id === 'f-asset') { fAsset = el.value; render(); }
+  else if (el.id === 'f-account') { fAccount = el.value; render(); }
+  else if (el.id === 'bw-goal') { const v = Number(el.value) || null; setCfg((c) => { c.bodyGoal = v; }); }
+  else if (el.id === 'calc-account') { calcState.account = el.value; delete calcState.risk; lsSet('calc', JSON.stringify(calcState)); render(); }
+  else if (d.acc) {
+    const v = ['balance', 'risk'].includes(d.f) ? (el.value === '' ? null : Math.max(0, Number(el.value) || 0)) : el.value;
+    if (d.f === 'risk' || d.f === 'riskMode' || d.f === 'balance') delete calcState.risk;
+    setCfg((c) => { const a = (c.accounts || []).find((x) => x.id === d.acc); if (a) a[d.f] = v; });
+  }
   else if (el.id === 'tf-photo-input' && el.files.length) { uploadPhotos([...el.files]); }
   else if (el.id === 'prog-ex') { progEx = el.value; render(); }
   else if (el.id === 'file-ics' && el.files[0]) { el.files[0].text().then((t) => { importICS(t); el.value = ''; }); }
@@ -1574,7 +1858,7 @@ document.addEventListener('change', (e) => {
         const data = JSON.parse(txt); if (!data.config) throw new Error('format');
         let n = 0;
         COLLS.forEach((c) => Object.entries(data[c] || {}).forEach(([id, v]) => { if (c === 'edt' && edtAuto[id]) return; put(c, id, v); n++; }));
-        if (S.config.main && (S.config.main.version || 0) < 3) put('config', 'main', upgradeConfig(S.config.main));
+        if (S.config.main && (S.config.main.version || 0) < 6) put('config', 'main', upgradeConfig(S.config.main));
         toast(`Sauvegarde restaurée (${n} éléments).`);
       } catch (err) { toast('Ce fichier n’est pas une sauvegarde valide.'); }
       el.value = '';
@@ -1607,7 +1891,7 @@ function tick() {
   const w = $('#wk-clock'), d = draft();
   if (w && d) w.textContent = d.editId ? (d.duration ? fmtH(d.duration) : '–') : d.startedAt ? hms(Date.now() - d.startedAt) : '–';
   if (rest) {
-    if (!rest.beeped && Date.now() >= rest.end) { rest.beeped = true; beep(3); }
+    if (!rest.beeped && Date.now() >= rest.end) { rest.beeped = true; beep(3); if (document.visibilityState === 'visible') cancelRestPush(); }
     renderRest();
   }
 }
