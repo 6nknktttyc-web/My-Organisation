@@ -222,7 +222,7 @@ function afterLoad() {
   if (!S.config.main) put('config', 'main', defaultConfig());
   else if ((S.config.main.version || 0) < 6) put('config', 'main', upgradeConfig(S.config.main));
   loaded = true; setSync(); render(); autoTasks();
-  if (mode === 'sync' || mode === 'local') { addBench1210(); tagLiquidite(); addPoids62(); }
+  if (mode === 'sync' || mode === 'local') { addBench1210(); tagLiquidite(); addPoids62(); syncCpi(); }
 }
 /* Bench press de la séance Push du 12 octobre 2026 (35 kg × 12, 40 × 6, 40 × 4), ajouté une seule fois. */
 function addBench1210() {
@@ -652,6 +652,7 @@ function vJour() {
   const sunday = now.getDay() === 0, reviewed = !!S.reviews[iso(mondayOf(now))];
   return `${hero(next ? (toMin(next.start) <= nowMin ? 'En ce moment' : 'Ensuite · ' + next.start) : 'Aujourd’hui', next ? esc(nextTitle) : 'Plus rien de prévu, profite.',
       edtInfo() ? '' : '<button class="btn" data-a="goto-edt">Connecter mon emploi du temps</button>').replace('</h1>', `</h1><p class="muted">${next ? `${next.start}–${next.end}${next.kind === 'edt' && next.e.loc ? ' · ' + esc(next.e.loc) : next.kind === 'block' && next.b.title ? ' · ' + esc(next.b.title) : ''}` : `${items.length} créneau(x) aujourd’hui`}</p>`)}
+    ${cpiBanner()}
     ${sunday && !reviewed ? '<div class="banner"><b>C’est dimanche :</b> prends 10 minutes pour faire ta revue de la semaine.<button class="btn sm primary" data-a="goto-review">Faire ma revue</button></div>' : ''}
     ${draft() ? `<div class="banner">Séance <b>${esc(draft().name)}</b> en cours.<button class="btn sm primary" data-a="goto-seance">Reprendre</button></div>` : ''}
   <div class="grid">
@@ -1325,7 +1326,7 @@ function vReglages() {
       <p class="small muted">${sb ? 'Ton emploi du temps se recharge tout seul toutes les 6 heures depuis UPPlanning.' : 'Active la synchronisation pour la mise à jour automatique, ou importe un fichier .ics.'}</p>
       <div class="row" style="margin:10px 0">${sb ? '<button class="btn primary" data-a="edt-refresh">Mettre à jour maintenant</button>' : ''}<button class="btn" data-a="ics-import">Importer un fichier .ics</button></div>
       <label>Masquer les cours contenant (séparés par des virgules)<input data-cfg="edtHide" value="${esc(c.edtHide)}" placeholder="ex : Allemand, Italien, TPA"></label></section>
-    <section class="panel"><h2>Notifications</h2>${pushPanel()}</section>
+    <section class="panel"><h2>Notifications</h2>${pushPanel()}${(() => { const up = cpiUpcoming(); return up.length ? `<p class="small muted" style="margin-top:10px">Annonce du CPI américain : rappel la veille à 19:00. Prochaine : ${fmtD(cpiTime(up[0]), { weekday: 'long', day: 'numeric', month: 'long' })} à ${hm(cpiTime(up[0]))}.</p>${up.length <= 3 ? '<div class="warn-box">Plus que ' + up.length + ' date(s) CPI connues : demande à Claude d’ajouter le calendrier de l’année suivante.</div>' : ''}` : '<div class="warn-box">Plus aucune date CPI connue : demande à Claude d’ajouter le calendrier de l’année suivante.</div>'; })()}</section>
     <section class="panel"><h2>Apparence</h2><div class="seg" style="margin-top:8px">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button class="${theme === v ? 'on' : ''}" data-a="theme-set" data-v="${v}">${l}</button>`).join('')}</div></section>
     <section class="panel"><h2>Règles de trading</h2><p class="small muted">Utilisées pour t’alerter quand tu enregistres un trade réel.</p>
       <div class="f2"><label>Trades max / jour<input type="number" min="1" data-cfg="rules.maxTrades" value="${c.rules.maxTrades}"></label><label>Perte max / jour (R)<input type="number" min="0.5" step="0.5" data-cfg="rules.maxLossR" value="${c.rules.maxLossR}"></label>
@@ -1534,6 +1535,32 @@ function nextSetLabel() {
   const d = draft(); if (!d) return '';
   for (const e of d.exercises) { const i = e.sets.findIndex((x) => !x.done); if (i >= 0) return `${exName(e.exId)} · série ${i + 1}`; }
   return 'Séance terminée ? Pense à l’enregistrer.';
+}
+/* ---- Annonces du CPI américain (calendrier officiel du BLS, publication à 8h30 heure de New York) ---- */
+const CPI_DATES = ['2026-11-10', '2026-12-10', '2027-01-13', '2027-02-11', '2027-03-10', '2027-04-13', '2027-05-12', '2027-06-10', '2027-07-14', '2027-08-11', '2027-09-14', '2027-10-14', '2027-11-10', '2027-12-10'];
+function cpiTime(date) { // instant de 8h30 à New York, quel que soit le changement d'heure
+  const [y, m, d] = date.split('-').map(Number);
+  let t = Date.UTC(y, m - 1, d, 13, 30);
+  const h = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }).format(new Date(t)));
+  if (h === 9) t -= 3600e3;
+  return new Date(t);
+}
+const cpiUpcoming = () => CPI_DATES.filter((d) => d >= iso(new Date()));
+function cpiBanner() {
+  const d = cpiUpcoming()[0]; if (!d) return '';
+  const days = daysUntil(d); if (days > 1) return '';
+  return `<div class="banner"><b>${days === 0 ? 'Aujourd’hui' : 'Demain'} à ${hm(cpiTime(d))} : annonce du CPI américain.</b> Forte volatilité attendue sur MNQ, MES et MYM : adapte ton risque ou reste à l’écart pendant l’annonce.</div>`;
+}
+async function syncCpi() {
+  if (!sb || !user) return;
+  const rows = cpiUpcoming().map((d) => {
+    const at = cpiTime(d), eve = addDays(parseIso(d), -1); eve.setHours(19, 0, 0, 0);
+    return { user_id: user.id, task_id: 'cpi-' + d, title: 'CPI américain demain', remind_at: eve.toISOString(), sent_at: null, endpoint: null,
+      body: `${cap(fmtD(at, { weekday: 'long', day: 'numeric', month: 'long' }))} à ${hm(at)} : publication du CPI US. Forte volatilité sur MNQ, MES et MYM.` };
+  }).filter((r) => new Date(r.remind_at).getTime() > Date.now());
+  if (!rows.length) return;
+  const { error } = await sb.from('reminders').upsert(rows);
+  if (error) console.warn('Rappels CPI :', error.message);
 }
 async function scheduleRestPush() {
   if (!sb || !user || !rest || lsGet('push') !== '1') return;
