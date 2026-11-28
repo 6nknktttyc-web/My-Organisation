@@ -51,23 +51,68 @@ const assetOf = (t) => (ASSETS[t.asset] ? t.asset : 'MNQ');
 const SCORES = ['3-0', '3-1', '3-2', '2-3', '1-3', '0-3'];
 
 const DEFAULT_SETUPS = () => [{ id: 'liquidite', name: 'Prise de liquidité', rules: '' }];
-const DEFAULT_ACCOUNTS = () => [{ id: 'main', name: 'Compte principal', balance: null, riskMode: 'usd', risk: 100 }];
+/* Comptes de prop firm : en évaluation (25 000 $ → objectif 26 250 $), puis funded avec retraits */
+const ACC_DEFAULTS = () => ({ phase: 'eval', size: 25000, target: 26250, payouts: [] });
+const DEFAULT_ACCOUNTS = () => [{ id: 'main', name: 'Compte principal', balance: null, riskMode: 'usd', risk: 100, ...ACC_DEFAULTS() }];
+/* Programmes Lower et Upper */
+const EXOS_V8 = [
+  { id: 'leg-ext', name: 'Leg extension', group: 'Quadriceps' }, { id: 'leg-press', name: 'Leg press', group: 'Quadriceps', note: 'Cran n° 5' },
+  { id: 'leg-curl', name: 'Seated leg curl', group: 'Ischio-jambiers' }, { id: 'calf', name: 'Seated calf', group: 'Mollets', repMin: 10, repMax: 15 },
+  { id: 'adducteurs', name: 'Adducteurs (intérieur des cuisses)', group: 'Adducteurs', repMin: 10, repMax: 15 },
+  { id: 'rev-fly-banc', name: 'Reverse pec fly sur banc', group: 'Épaules', repMin: 10, repMax: 15, step: 1 }, { id: 'rev-fly', name: 'Reverse pec fly (machine)', group: 'Épaules', repMin: 10, repMax: 15 },
+  { id: 'row-machine', name: 'Tirage horizontal sur machine', group: 'Dos' }, { id: 'pupitre', name: 'Curl sur pupitre', group: 'Biceps' },
+  { id: 'bench-incl', name: 'Bench incliné', group: 'Pectoraux' }, { id: 'dips', name: 'Dips', group: 'Triceps' },
+  { id: 'lombaires', name: 'Extension lombaires', group: 'Dos' }, { id: 'curl-pron', name: 'Curl pronation barre droite', group: 'Avant-bras', repMin: 15, repMax: 20 },
+].map((e) => ({ repMin: 8, repMax: 12, step: 2.5, ...e }));
+const TPLS_V8 = [
+  { id: 'lower', name: 'Lower', exIds: ['leg-ext', 'leg-press', 'leg-curl', 'calf', 'adducteurs'] },
+  { id: 'upper', name: 'Upper', exIds: ['pecdeck', 'rev-fly-banc', 'rev-fly', 'row-machine', 'pupitre', 'tri-uni', 'bench-incl', 'dips', 'lombaires', 'curl-pron'] },
+];
 const OLD_SETUP_IDS = ['cassure', 'pullback', 'retournement', 'range'];
 const DEFAULT_MISTAKES = () => [
   { id: 'tot', name: 'Entrée trop tôt' }, { id: 'tard', name: 'Entrée en retard (FOMO)' }, { id: 'stop', name: 'Stop déplacé' },
   { id: 'sortie', name: 'Sortie trop tôt' }, { id: 'taille', name: 'Taille trop grosse' }, { id: 'revenge', name: 'Revenge trade' }, { id: 'horsplan', name: 'Hors plan' },
 ];
+const DEFAULT_SESSIONS = () => [{ name: 'Matin', start: '09:00', end: '11:00' }, { name: 'Session NY', start: '15:30', end: '18:00' }];
+/* Journée type pendant les vacances, du lundi au vendredi */
+const DEFAULT_VAC_BLOCKS = (blocks) => vacMuscuFrom(blocks || []).concat([0, 1, 2, 3, 4].flatMap((day) => [
+  { id: 'v-reveil-' + day, activityId: 'routine', day, start: '08:30', end: '09:00', title: 'Réveil' },
+  { id: 'v-matin-' + day, activityId: 'trading', day, start: '09:00', end: '09:45', title: 'Marchés du matin' },
+  { id: 'v-prep-' + day, activityId: 'trading', day, start: '15:15', end: '15:30', title: 'Préparation session NY' },
+  { id: 'v-ny-' + day, activityId: 'trading', day, start: '15:30', end: '18:00', title: 'Ouverture NY + lives YouTube' },
+]));
+const vacMuscuFrom = (blocks) => blocks.filter((b) => b.activityId === 'muscu').map((b) => ({ id: 'v-mu-' + b.id, activityId: 'muscu', day: b.day, start: '10:00', end: '12:00', title: b.title }));
+/* Vacances scolaires zone A (académie de Poitiers) : premier et dernier jour sans cours */
+const VACANCES = [
+  ['2026-10-17', '2026-11-01', 'Vacances de la Toussaint'], ['2026-12-19', '2027-01-03', 'Vacances de Noël'],
+  ['2027-02-13', '2027-02-28', 'Vacances d’hiver'], ['2027-04-10', '2027-04-25', 'Vacances de printemps'],
+  ['2027-05-06', '2027-05-09', 'Pont de l’Ascension'], ['2027-07-03', '2027-08-31', 'Vacances d’été'],
+];
+function vacOf(date) {
+  const mode = cfg().planMode || 'auto';
+  if (mode === 'normal') return null;
+  if (mode === 'vacances') return 'Planning vacances (forcé)';
+  const d = typeof date === 'string' ? date : iso(date), v = VACANCES.find(([a, b]) => d >= a && d <= b);
+  return v ? v[2] : null;
+}
+const planKey = (date) => (vacOf(date) ? 'vacBlocks' : 'blocks');
+const planBlocks = (date) => cfg()[planKey(date)] || [];
+const findBlock = (id) => (cfg().blocks || []).find((b) => b.id === id) || (cfg().vacBlocks || []).find((b) => b.id === id);
+const sessionsOf = () => cfg().rules.sessions || [{ name: 'Session', start: cfg().rules.start, end: cfg().rules.end }];
+const windowsTxt = () => sessionsOf().map((x) => `${x.start}–${x.end}`).join(' et ');
+const sessionOf = (time) => { const x = sessionsOf().find((w) => time >= w.start && time <= w.end); return x ? x.name : 'Hors horaires'; };
 function defaultConfig() {
   const b = (activityId, day, start, end, title = '') => ({ id: uid(), activityId, day, start, end, title });
   const ex = (id, name, group, o = {}) => ({ id, name, group, repMin: 8, repMax: 12, step: 2.5, ...o });
   const sub = (id, name) => ({ id, name, coefs: {} });
-  return {
-    version: 6,
+  const out = {
+    version: 8,
     activities: [
       { id: 'cours', name: 'Cours BUT GEA', color: '#64748b', target: 0 },
       { id: 'revis', name: 'Révisions / GC2F', color: '#3b63e0', target: 6 },
       { id: 'muscu', name: 'Musculation', color: '#d9363e', target: 6 },
       { id: 'trading', name: 'Trading', color: '#1f9d61', target: 5 },
+      { id: 'routine', name: 'Routine', color: '#94a3b8', target: 0 },
     ],
     blocks: [
       b('muscu', 0, '18:00', '19:30', 'Push'), b('muscu', 2, '18:00', '19:30', 'Pull'),
@@ -86,17 +131,19 @@ function defaultConfig() {
       { id: 'q6', text: 'Le trade était-il dans tes horaires de trading ?' },
       { id: 'q7', text: 'Était-ce un trade réfléchi (pas de revenge trading ni de FOMO) ?' },
     ],
-    rules: { maxTrades: 3, maxLossR: 2, start: '15:30', end: '18:00' },
+    rules: { maxTrades: 3, maxLossR: 2, start: '15:30', end: '18:00', sessions: DEFAULT_SESSIONS() },
     exercises: [
       ex('bench', 'Bench press', 'Pectoraux', { repMin: 6, repMax: 12 }), ex('chest', 'Chest press', 'Pectoraux'), ex('pecdeck', 'Pec deck', 'Pectoraux'),
       ex('elev', 'Élévations latérales', 'Épaules', { repMin: 10, repMax: 15, step: 1 }), ex('dm', 'Développé militaire', 'Épaules'),
       ex('tri-oh', 'Tirage au-dessus de la tête', 'Triceps'), ex('tri-uni', 'Tirage unilatéral (dégressive)', 'Triceps'),
       ex('pullover', 'Pull-over assis', 'Dos'), ex('row-uni', 'Tirage horizontal unilatéral', 'Dos'), ex('lat-uni', 'Tirage vertical unilatéral', 'Dos'),
       ex('ez', 'Curl barre EZ', 'Biceps', { sets: 3, repMin: 5, repMax: 7 }), ex('bayes', 'Bayesian curl', 'Biceps'), ex('marteau', 'Curl marteau (dégressive)', 'Biceps'),
+      ...clone(EXOS_V8),
     ],
     templates: [
       { id: 'push', name: 'Push', exIds: ['bench', 'chest', 'pecdeck', 'elev', 'dm', 'tri-oh', 'tri-uni'] },
       { id: 'pull', name: 'Pull', exIds: ['pullover', 'row-uni', 'lat-uni', 'ez', 'bayes', 'marteau'] },
+      ...clone(TPLS_V8),
     ],
     rest: 90,
     ues: [{ id: 'ue1', name: 'UE 3.1' }, { id: 'ue2', name: 'UE 3.2' }, { id: 'ue3', name: 'UE 3.3' }, { id: 'ue4', name: 'UE 3.4' }],
@@ -108,12 +155,16 @@ function defaultConfig() {
       sub('sae', 'SAÉ S3 Parcours GC2F'),
     ],
     edtHide: 'Allemand, Italien, TPA',
+    vacBlocks: null,
+    planMode: 'auto',
     setups: DEFAULT_SETUPS(),
     accounts: DEFAULT_ACCOUNTS(),
     bodyGoal: 70,
     mistakes: DEFAULT_MISTAKES(),
     timer: null,
   };
+  out.vacBlocks = DEFAULT_VAC_BLOCKS(out.blocks);
+  return out;
 }
 /* Complète une ancienne configuration avec les nouveaux champs, sans rien écraser. */
 function upgradeConfig(c) {
@@ -129,11 +180,22 @@ function upgradeConfig(c) {
   out.activities = out.activities.filter((a) => a.id !== 'ping');
   out.blocks = out.blocks.filter((b) => b.activityId !== 'ping');
   delete out.ping;
+  // v7 : deux fenêtres de trading (matin + New York) et planning des vacances
+  if (!out.rules.sessions) out.rules.sessions = [{ name: 'Matin', start: '09:00', end: '11:00' }, { name: 'Session NY', start: out.rules.start || '15:30', end: out.rules.end || '18:00' }];
+  if (!out.vacBlocks) out.vacBlocks = DEFAULT_VAC_BLOCKS(out.blocks);
+  if (!out.planMode) out.planMode = 'auto';
+  if (!out.activities.some((a) => a.id === 'routine')) out.activities.push({ id: 'routine', name: 'Routine', color: '#94a3b8', target: 0 });
   if (!out.mistakes) out.mistakes = DEFAULT_MISTAKES();
   if (!out.exercises.some((e) => e.id === 'bench')) out.exercises.unshift({ id: 'bench', name: 'Bench press', group: 'Pectoraux', repMin: 6, repMax: 12, step: 2.5 });
   const push = out.templates.find((t) => t.id === 'push');
   if (push && !push.exIds.includes('bench')) push.exIds.unshift('bench');
-  out.version = 6;
+  // v8 : comptes de prop firm (évaluation → funded → retraits), programmes Lower et Upper
+  out.accounts = out.accounts.map((a) => ({ ...ACC_DEFAULTS(), ...a }));
+  EXOS_V8.forEach((e) => { if (!out.exercises.some((x) => x.id === e.id)) out.exercises.push(clone(e)); });
+  TPLS_V8.forEach((t) => { if (!out.templates.some((x) => x.id === t.id || (x.name || '').trim().toLowerCase() === t.name.toLowerCase())) out.templates.push(clone(t)); });
+  const tu = out.exercises.find((x) => x.id === 'tri-uni');
+  if (tu && !tu.note) tu.note = 'En Upper : 1re série à 12,5 kg la prochaine fois';
+  out.version = 8;
   return out;
 }
 const FALLBACK = defaultConfig();
@@ -206,7 +268,7 @@ async function startSession(u) {
   loadCache(); mode = 'sync'; setSync(); if (S.config.main) { loaded = true; render(); }
   await loadAll();
   subscribe();
-  loadEdt();
+  loadEdt(); loadGcal();
 }
 async function loadAll() {
   const fresh = emptyS(); const step = 1000;
@@ -220,9 +282,9 @@ async function loadAll() {
 }
 function afterLoad() {
   if (!S.config.main) put('config', 'main', defaultConfig());
-  else if ((S.config.main.version || 0) < 6) put('config', 'main', upgradeConfig(S.config.main));
+  else if ((S.config.main.version || 0) < 8) put('config', 'main', upgradeConfig(S.config.main));
   loaded = true; setSync(); render(); autoTasks();
-  if (mode === 'sync' || mode === 'local') { addBench1210(); tagLiquidite(); addPoids62(); syncCpi(); }
+  if (mode === 'sync' || mode === 'local') { addBench1210(); tagLiquidite(); addPoids62(); backtestAvant20(); vacMuscu(); addLowerUpper(); fixSigns(); syncCpi(); }
 }
 /* Bench press de la séance Push du 12 octobre 2026 (35 kg × 12, 40 × 6, 40 × 4), ajouté une seule fois. */
 function addBench1210() {
@@ -236,6 +298,46 @@ function addBench1210() {
     put('workouts', 'w20261012push', { name: 'Push', date: '2026-10-12', startedAt: null, duration: 0, exercises: [{ exId: 'bench', sets }], note: 'Ajouté par Claude : bench press de la séance Push.' });
   }
   setCfg((c) => { c.done = (c.done || []).concat('bench-2026-10-12'); });
+}
+/* Les trades d'avant le 20 octobre 2026 sont du backtest (seuls les suivants sont réels), une seule fois. */
+function backtestAvant20() {
+  if ((cfg().done || []).includes('backtest-avant-1020')) return;
+  Object.entries(S.trades).forEach(([id, t]) => { if (t.date < '2026-10-20' && t.source !== 'backtest') put('trades', id, { ...t, source: 'backtest' }); });
+  setCfg((c) => { c.done = (c.done || []).concat('backtest-avant-1020'); });
+}
+/* Planning vacances : reprend tes séances de muscu (Push, Pull…) de ton planning normal, de 10h à 12h, une seule fois. */
+function vacMuscu() {
+  if ((cfg().done || []).includes('vac-muscu')) return;
+  setCfg((c) => {
+    const mine = (c.blocks || []).filter((b) => b.activityId === 'muscu');
+    if (mine.length) c.vacBlocks = (c.vacBlocks || []).filter((b) => !/^v-salle-/.test(b.id))
+      .concat(mine.map((b) => ({ id: 'v-mu-' + b.id, activityId: 'muscu', day: b.day, start: '10:00', end: '12:00', title: b.title })));
+    c.done = (c.done || []).concat('vac-muscu');
+  });
+}
+/* Séances Lower (dimanche 8 novembre 2026, 1h15) et Upper (mardi 10 novembre 2026) notées hors de l'appli, ajoutées une seule fois. */
+function addLowerUpper() {
+  if ((cfg().done || []).includes('lower-upper-1108')) return;
+  const s = (...a) => a.map(([reps, kg]) => ({ reps, kg }));
+  if (!S.workouts.w20261108lower) put('workouts', 'w20261108lower', { name: 'Lower', date: '2026-11-08', startedAt: null, duration: 75, note: 'Leg press : cran n° 5.', exercises: [
+    { exId: 'leg-ext', sets: s([10, 66], [10, 66], [9, 66]) }, { exId: 'leg-press', sets: s([12, 59], [12, 66], [12, 66]) },
+    { exId: 'leg-curl', sets: s([10, 45], [10, 52], [8, 54.5]) }, { exId: 'calf', sets: s([12, 20], [9, 21.5], [15, 21.5]) }] });
+  if (!S.workouts.w20261110upper) put('workouts', 'w20261110upper', { name: 'Upper', date: '2026-11-10', startedAt: null, duration: 0, note: '', exercises: [
+    { exId: 'pecdeck', sets: s([10, 35], [10, 35], [8, 35]) }, { exId: 'rev-fly-banc', sets: s([12, 8], [12, 8], [12, 8]) },
+    { exId: 'row-machine', sets: s([12, 60], [12, 65], [12, 70]) }, { exId: 'pupitre', sets: s([12, 25], [5, 30], [4, 30]) },
+    { exId: 'tri-uni', sets: s([10, 10], [10, 12.5], [10, 12.5]) }, { exId: 'bench-incl', sets: s([12, 30], [10, 30], [8, 30]) },
+    { exId: 'lombaires', sets: s([12, 30], [12, 30], [12, 30]) }, { exId: 'curl-pron', sets: s([20, 25], [20, 25], [20, 25]) }] });
+  if (cfg().activities.some((a) => a.id === 'muscu') && !(weekDoc('2026-11-02').sessions || []).some((x) => x.date === '2026-11-08' && x.activityId === 'muscu')) addSession({ activityId: 'muscu', date: '2026-11-08', minutes: 75, src: 'workout' });
+  setCfg((c) => { c.done = (c.done || []).concat('lower-upper-1108'); });
+}
+/* Le signe d'un montant suit le résultat du trade : inutile de taper le « − », absent du clavier numérique de l'iPhone. */
+const signFor = (v, result) => { if (v === '' || v == null || isNaN(Number(v))) return ''; const n = Number(v); return result === 'Perte' ? -Math.abs(n) : result === 'Gain' ? Math.abs(n) : n; };
+function fixSigns() {
+  Object.entries(S.trades).forEach(([id, t]) => {
+    const rr = Number(t.rr) || 0, fr = signFor(rr, t.result);
+    const hasP = t.pnl != null && t.pnl !== '' && !isNaN(Number(t.pnl)), fp = hasP ? signFor(t.pnl, t.result) : t.pnl;
+    if (fr !== rr || (hasP && fp !== Number(t.pnl))) put('trades', id, { ...t, rr: fr, pnl: fp });
+  });
 }
 /* Première pesée : 62 kg le 15 octobre 2026, ajoutée une seule fois. */
 function addPoids62() {
@@ -267,7 +369,7 @@ function subscribe() {
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'docs', filter: 'user_id=eq.' + user.id }, apply)
     .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'docs' }, apply)
     .subscribe();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && user) { loadAll(); loadEdt(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && user) { loadAll(); loadEdt(); loadGcal(); } });
 }
 function setSync(m) {
   if (m) mode = m;
@@ -384,6 +486,93 @@ function upcomingExams(days) {
   const now = Date.now(), lim = now + days * 864e5;
   return allEvents().filter((e) => isExam(e) && e.end > now && e.start < lim).sort((a, b) => a.start - b.start);
 }
+/* =========================================================
+   Google Agenda / Notion Calendar
+   - sens agenda → appli uniquement (l'utilisateur ne veut pas ses cours dans Google/Notion) : « adresse secrète au format iCal » de Google, relue chaque heure par Supabase (table cal_links)
+   ========================================================= */
+let gcal = { token: '', url: '', at: null, err: '', events: [], loaded: false };
+function parseGcal(text) {
+  const lines = text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/), evs = []; let cur = null;
+  const un = (v) => v.replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1').trim();
+  for (const l of lines) {
+    if (l === 'BEGIN:VEVENT') cur = { ex: [] };
+    else if (l === 'END:VEVENT') { if (cur && cur.start != null) evs.push(cur); cur = null; }
+    else if (cur) {
+      const i = l.indexOf(':'); if (i < 0) continue;
+      const head = l.slice(0, i), key = head.split(';')[0], val = l.slice(i + 1);
+      if (key === 'DTSTART') { cur.start = icsDate(val); cur.allDay = /VALUE=DATE(?!-)/.test(head) || /^\d{8}$/.test(val); }
+      else if (key === 'DTEND') cur.end = icsDate(val);
+      else if (key === 'SUMMARY') cur.title = un(val);
+      else if (key === 'LOCATION') cur.loc = un(val);
+      else if (key === 'RRULE') cur.rrule = val;
+      else if (key === 'EXDATE') val.split(',').forEach((v) => cur.ex.push(icsDate(v)));
+      else if (key === 'UID') cur.uid = val;
+      else if (key === 'RECURRENCE-ID') cur.rid = icsDate(val);
+      else if (key === 'STATUS') cur.status = val;
+    }
+  }
+  const from = Date.now() - 35 * 864e5, to = Date.now() + 200 * 864e5, out = [];
+  const moved = new Set(evs.filter((e) => e.rid != null).map((e) => e.uid + '|' + e.rid));
+  const DOW = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+  evs.forEach((e) => {
+    if (e.status === 'CANCELLED') return;
+    const dur = (e.end != null ? e.end : e.start + (e.allDay ? 864e5 : 3600e3)) - e.start;
+    const add = (t) => { if (t + dur > from && t < to && !e.ex.includes(t) && !(e.rid == null && moved.has(e.uid + '|' + t))) out.push({ start: t, end: t + dur, title: e.title || '', loc: e.loc || '', allDay: e.allDay }); };
+    if (!e.rrule || e.rid != null) { add(e.start); return; }
+    const r = Object.fromEntries(e.rrule.split(';').map((x) => x.split('=')));
+    const iv = +r.INTERVAL || 1, count = +r.COUNT || Infinity, until = r.UNTIL ? icsDate(r.UNTIL) : Infinity, s0 = new Date(e.start);
+    let n = 0;
+    const take = (d) => { const t = d.getTime(); if (t < e.start) return true; if (t > until || n >= count || t > to) return false; n++; add(t); return true; };
+    if (r.FREQ === 'WEEKLY' && r.BYDAY) {
+      const days = r.BYDAY.split(',').map((x) => DOW.indexOf(x.slice(-2))).filter((x) => x >= 0).sort();
+      const w0 = addDays(s0, -s0.getDay());
+      for (let k = 0; k < 1500; k++) {
+        let go = true;
+        for (const dw of days) { const d = addDays(w0, k * 7 * iv + dw); if (!take(d)) { go = false; break; } }
+        if (!go) break;
+      }
+    } else {
+      for (let k = 0; k < 3000; k++) {
+        const d = new Date(s0);
+        if (r.FREQ === 'DAILY') d.setDate(d.getDate() + k * iv);
+        else if (r.FREQ === 'WEEKLY') d.setDate(d.getDate() + k * 7 * iv);
+        else if (r.FREQ === 'MONTHLY') d.setMonth(d.getMonth() + k * iv);
+        else if (r.FREQ === 'YEARLY') d.setFullYear(d.getFullYear() + k * iv);
+        else { add(e.start); break; }
+        if (!take(d)) break;
+      }
+    }
+  });
+  return out.sort((a, b) => a.start - b.start);
+}
+async function loadGcal() {
+  if (!sb || !user) return;
+  try {
+    await sb.rpc('gcal_store');
+    const { data } = await sb.from('cal_links').select('token,gcal_url,gcal_body,gcal_at,gcal_err').maybeSingle();
+    if (!data) { const t = await sb.rpc('cal_link'); gcal.token = t.data || ''; gcal.loaded = true; scheduleRender(); return; }
+    gcal = { token: data.token, url: data.gcal_url || '', at: data.gcal_at ? Date.parse(data.gcal_at) : null, err: data.gcal_err || '', events: data.gcal_body && data.gcal_url ? parseGcal(data.gcal_body) : [], loaded: true };
+    scheduleRender();
+  } catch (e) { console.warn('Google Agenda :', e); }
+}
+function gcalOn(date) {
+  if (!gcal.events.length) return [];
+  const d0 = +new Date(iso(date) + 'T00:00'), d1 = +new Date(iso(addDays(date, 1)) + 'T00:00');
+  return gcal.events.filter((g) => g.start < d1 && g.end > d0);
+}
+function gcalAllDayLine(date) {
+  const l = gcalOn(date).filter((g) => g.allDay); if (!l.length) return '';
+  return `<div class="gcal-line"><span class="chip gcal">Google Agenda</span>${l.map((g) => `<span>${esc(g.title || 'Événement')}</span>`).join('<span class="muted">·</span>')}</div>`;
+}
+function agendaPanel() {
+  if (!sb) return '<section class="panel" id="agenda-settings"><h2>Google Agenda dans l’appli</h2><p class="muted small">Nécessite la synchronisation.</p></section>';
+  return `<section class="panel" id="agenda-settings"><h2>Google Agenda dans l’appli</h2>
+    <p class="small muted">Affiche tes rendez-vous Google Agenda dans Jour et Semaine, à côté de tes cours. Rien n’est envoyé vers Google ni vers Notion.</p>
+    ${gcal.url ? (gcal.err ? `<div class="warn-box">Lecture de Google Agenda en échec : ${esc(gcal.err)}</div>` : gcal.at ? `<div class="ok-box">Google Agenda relié : ${gcal.events.length} événement(s) affichés dans Jour et Semaine. Mis à jour ${ago(gcal.at)}, puis chaque heure.</div>` : '<div class="banner">Lecture de ton Google Agenda en cours… (quelques secondes)</div>')
+      : `<ol class="small steps"><li>Ouvre <a href="https://calendar.google.com/calendar/u/0/r/settings" target="_blank" rel="noopener">les paramètres de Google Agenda</a> (sur iPhone : dans Safari, touche « aA » puis « Demander le site pour ordinateur »).</li><li>À gauche, touche ton agenda (ton adresse Gmail), puis « Intégrer l’agenda ».</li><li>Copie l’« Adresse secrète au format iCal » (elle finit par .ics) et colle-la ici.</li></ol>`}
+    <div class="qrow" style="margin-top:8px"><input id="gcal-url" type="url" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" value="${esc(gcal.url)}" aria-label="Adresse secrète iCal"><button class="btn ${gcal.url ? '' : 'primary'}" data-a="gcal-save">${gcal.url ? 'Modifier' : 'Relier'}</button>${gcal.url ? '<button class="btn" data-a="gcal-off">Retirer</button>' : ''}</div>
+  </section>`;
+}
 /* Crée une tâche « Réviser » 2 jours avant chaque devoir de l'emploi du temps (une seule fois). */
 function autoTasks() {
   if (!loaded || mode === 'loading') return;
@@ -457,12 +646,14 @@ function addSession(s) {
 function removeSession(mIso, pred) { const d = clone(weekDoc(mIso)); d.sessions = (d.sessions || []).filter((s) => !pred(s)); put('weeks', mIso, d); }
 function blockSession(blockId, date) { const m = iso(mondayOf(parseIso(date))); return (weekDoc(m).sessions || []).find((s) => s.blockId === blockId && s.date === date); }
 function weekMinutes(monday) { const out = {}; (weekDoc(iso(monday)).sessions || []).forEach((s) => { out[s.activityId] = (out[s.activityId] || 0) + s.minutes; }); return out; }
-function plannedMinutes() { const out = {}; cfg().blocks.forEach((b) => { out[b.activityId] = (out[b.activityId] || 0) + blockMin(b); }); return out; }
+function plannedMinutes(key = 'blocks') { const out = {}; (cfg()[key] || []).forEach((b) => { out[b.activityId] = (out[b.activityId] || 0) + blockMin(b); }); return out; }
 function agenda(date) {
   const di = dayIndex(date);
   const evs = edtOn(date).map((e) => ({ kind: 'edt', start: hm(e.start), end: hm(e.end), e }));
-  const bl = cfg().blocks.filter((b) => b.day === di).map((b) => ({ kind: 'block', start: b.start, end: b.end, b }));
-  return [...evs, ...bl].sort((a, b) => toMin(a.start) - toMin(b.start) || (a.kind === 'edt' ? -1 : 1));
+  const bl = planBlocks(date).filter((b) => b.day === di).map((b) => ({ kind: 'block', start: b.start, end: b.end, b }));
+  const d0 = +new Date(iso(date) + 'T00:00'), d1 = +new Date(iso(addDays(date, 1)) + 'T00:00');
+  const gc = gcalOn(date).filter((g) => !g.allDay).map((g) => ({ kind: 'gcal', start: hm(Math.max(g.start, d0)), end: g.end >= d1 ? '23:59' : hm(g.end), g }));
+  return [...evs, ...gc, ...bl].sort((a, b) => toMin(a.start) - toMin(b.start) || (a.kind === 'edt' ? -1 : 1));
 }
 const clashWith = (b, date) => edtOn(date).find((e) => toMin(b.start) < toMin(hm(e.end)) && toMin(hm(e.start)) < toMin(b.end));
 
@@ -569,7 +760,7 @@ const noteCls = (v) => (v == null ? '' : v >= 10 ? 'pos-t' : 'neg-t');
    Rendu
    ========================================================= */
 let tab = lsGet('tab') && lsGet('tab') !== 'ping' ? lsGet('tab') : 'jour';
-const sub = { trading: ['dash', 'journal', 'trades', 'stats', 'playbook', 'calc'].includes(lsGet('sub-trading')) ? lsGet('sub-trading') : 'dash', muscu: 'seance', etudes: 'taches', plus: new Date().getDay() === 0 ? 'revue' : 'bilan' };
+const sub = { trading: ['dash', 'news', 'journal', 'trades', 'stats', 'coach', 'playbook', 'calc'].includes(lsGet('sub-trading')) ? lsGet('sub-trading') : 'dash', muscu: 'seance', etudes: 'taches', plus: new Date().getDay() === 0 ? 'revue' : 'bilan' };
 let weekOffset = 0, period = 'all', fTrend = '', fOrder = '', fSource = '', fAsset = '', fAccount = '', progEx = null, showDone = false, reviewOffset = new Date().getDay() === 0 ? 0 : -1;
 let pendingRender = false, renderQueued = false, localDraft = null, rest = null;
 const charts = {};
@@ -589,10 +780,13 @@ function render() {
   const views = { jour: vJour, semaine: vSemaine, trading: vTrading, muscu: vMuscu, etudes: vEtudes, plus: vPlus };
   for (const k in charts) delete charts[k];
   $('#view').innerHTML = (views[tab] || vJour)();
+  $$('#view .subnav').forEach((box) => { const on = $('.on', box); if (on) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2; });
   tick(); bindCharts(); renderRest();
 }
 const seg2 = (key, cur, opts) => `<div class="tabs2" role="tablist">${opts.map(([v, l]) => `<button class="${cur === v ? 'on' : ''}" data-a="sub" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
-const hero = (eyebrow, title, right = '') => `<section class="hero"><div><p class="eyebrow">${eyebrow}</p><h1>${title}</h1></div>${right}</section>`;
+const hero = (eyebrow, title, right = '') => `<section class="hero"><div class="hero-t"><p class="eyebrow">${eyebrow}</p><h1>${title}</h1></div>${right}</section>`;
+const subnav = (key, cur, opts) => `<div class="subnav">${seg2(key, cur, opts)}</div>`;
+function animateView() { const v = $('#view'); v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); }
 
 function goalBars(monday, withPlanned) {
   const done = weekMinutes(monday), planned = plannedMinutes();
@@ -606,6 +800,10 @@ function goalBars(monday, withPlanned) {
 }
 function tplForBlock(b) { const t = (b.title || '').toLowerCase(); return cfg().templates.find((x) => t.includes(x.name.toLowerCase())) || null; }
 function agRow(i, date) {
+  if (i.kind === 'gcal') {
+    return `<div class="ag"><span class="tm">${i.start}<br>${i.end}</span><span class="rail" style="background:var(--gcal)"></span>
+      <div class="grow"><div class="t">${esc(i.g.title || 'Événement')}</div>${i.g.loc ? `<div class="s">${esc(i.g.loc)}</div>` : ''}</div><span class="chip gcal">Google</span></div>`;
+  }
   if (i.kind === 'edt') {
     return `<div class="ag"><span class="tm">${i.start}<br>${i.end}</span><span class="rail" style="background:var(--cours)"></span>
       <div class="grow"><div class="t">${esc(i.e.title)}</div><div class="s">${esc([i.e.loc, i.e.desc].filter(Boolean).join(' · '))}</div></div><span class="chip ${isExam(i.e) ? 'neg' : ''}">${isExam(i.e) ? 'Devoir' : 'Cours'}</span></div>`;
@@ -652,7 +850,8 @@ function vJour() {
   const sunday = now.getDay() === 0, reviewed = !!S.reviews[iso(mondayOf(now))];
   return `${hero(next ? (toMin(next.start) <= nowMin ? 'En ce moment' : 'Ensuite · ' + next.start) : 'Aujourd’hui', next ? esc(nextTitle) : 'Plus rien de prévu, profite.',
       edtInfo() ? '' : '<button class="btn" data-a="goto-edt">Connecter mon emploi du temps</button>').replace('</h1>', `</h1><p class="muted">${next ? `${next.start}–${next.end}${next.kind === 'edt' && next.e.loc ? ' · ' + esc(next.e.loc) : next.kind === 'block' && next.b.title ? ' · ' + esc(next.b.title) : ''}` : `${items.length} créneau(x) aujourd’hui`}</p>`)}
-    ${cpiBanner()}
+    ${gcalAllDayLine(now)}
+    ${vacOf(now) ? `<div class="banner"><b>${esc(vacOf(now))}</b> : planning vacances aujourd’hui.</div>` : ''}
     ${sunday && !reviewed ? '<div class="banner"><b>C’est dimanche :</b> prends 10 minutes pour faire ta revue de la semaine.<button class="btn sm primary" data-a="goto-review">Faire ma revue</button></div>' : ''}
     ${draft() ? `<div class="banner">Séance <b>${esc(draft().name)}</b> en cours.<button class="btn sm primary" data-a="goto-seance">Reprendre</button></div>` : ''}
   <div class="grid">
@@ -663,7 +862,7 @@ function vJour() {
         <div class="kpi"><div class="k">Trades</div><div class="v">${tr.length}<span class="small muted"> / ${R.maxTrades}</span></div></div>
         <div class="kpi"><div class="k">Résultat</div><div class="v ${rCls(rDay)}">${fmtR(rDay)}</div></div>
         <div class="kpi"><div class="k">Plan suivi</div><div class="v">${pct(tstats(tr).plan)}</div></div></div>
-      ${limitHit ? '<div class="bad-box">Limite du jour atteinte. Ferme la plateforme : la meilleure décision est de ne plus trader.</div>' : `<p class="small muted">Fenêtre de trading : ${R.start}–${R.end} · perte max ${R.maxLossR} R / jour</p>`}
+      ${limitHit ? '<div class="bad-box">Limite du jour atteinte. Ferme la plateforme : la meilleure décision est de ne plus trader.</div>' : `<p class="small muted">Horaires de trading : ${windowsTxt()} · perte max ${R.maxLossR} R / jour</p>`}
       <button class="btn primary block" data-a="tf-new">+ Enregistrer un trade</button></section>
     <section class="panel">${vChrono(manual)}</section>
     <section class="panel"><h2 style="margin-bottom:6px">Prochains devoirs</h2>${examsList(21)}</section>
@@ -694,17 +893,20 @@ function vSemaine() {
   const monday = addDays(mondayOf(new Date()), weekOffset * 7), todayIso = iso(new Date()), info = edtInfo();
   const cols = DAYS.map((name, i) => {
     const date = addDays(monday, i), d = iso(date), items = agenda(date);
-    return `<div class="day ${d === todayIso ? 'today' : ''}"><div class="day-h"><b>${name} ${date.getDate()}</b><span class="small muted mono">${fmtH(sum(items.map((x) => toMin(x.end) - toMin(x.start))))}</span></div>
+    return `<div class="day ${d === todayIso ? 'today' : ''}"><div class="day-h"><b>${name} ${date.getDate()}</b><span class="small muted mono">${fmtH(sum(items.filter((x) => x.kind !== 'gcal').map((x) => toMin(x.end) - toMin(x.start))))}</span></div>
+      ${gcalOn(date).filter((g) => g.allDay).map((g) => `<div class="ev-allday">${esc(g.title || 'Événement')}</div>`).join('')}
       ${items.map((x) => {
+        if (x.kind === 'gcal') return `<div class="ev gcal"><div class="tm">${x.start}–${x.end}</div><div class="n">${esc(x.g.title || 'Événement')}</div>${x.g.loc ? `<div class="s">${esc(x.g.loc)}</div>` : ''}</div>`;
         if (x.kind === 'edt') return `<div class="ev cours" ${isExam(x.e) ? 'style="border-left-color:var(--neg)"' : ''}><div class="tm">${x.start}–${x.end}</div><div class="n">${esc(x.e.title)}</div>${x.e.loc ? `<div class="s">${esc(x.e.loc)}</div>` : ''}</div>`;
         const b = x.b, a = act(b.activityId), done = !!blockSession(b.id, d), clash = clashWith(b, date);
         return `<div class="ev blk ${done ? 'is-done' : ''}" style="border-left-color:${a.color}" data-a="blk-edit" data-id="${b.id}">
           <button class="check ${done ? 'on' : ''}" data-a="blk-toggle" data-id="${b.id}" data-date="${d}" aria-label="Fait">✓</button>
           <div class="grow"><div class="tm">${b.start}–${b.end}</div><div class="n">${esc(a.name)}</div>${b.title ? `<div class="s">${esc(b.title)}</div>` : ''}${clash ? '<div class="clash">Chevauche un cours</div>' : ''}</div></div>`;
       }).join('')}
-      <button class="add-blk" data-a="blk-new" data-day="${i}">+ Créneau perso</button></div>`;
+      <button class="add-blk" data-a="blk-new" data-day="${i}" data-key="${planKey(date)}">+ Créneau${vacOf(date) ? ' vacances' : ' perso'}</button></div>`;
   }).join('');
-  const planned = plannedMinutes();
+  const vac = vacOf(addDays(monday, 2)) || vacOf(monday), mode = cfg().planMode || 'auto';
+  const planned = plannedMinutes(vac ? 'vacBlocks' : 'blocks');
   const tips = cfg().activities.filter((a) => a.target > 0).map((a) => {
     const p = planned[a.id] || 0, gap = a.target * 60 - p;
     return gap > 1 ? `<div class="warn-box"><b>${esc(a.name)}</b> : ${fmtH(p)} planifiées pour ${num(a.target, 1)}h visées, il manque ${fmtH(gap)}.</div>` : `<div class="ok-box"><b>${esc(a.name)}</b> : ${fmtH(p)} planifiées, objectif couvert.</div>`;
@@ -713,15 +915,20 @@ function vSemaine() {
       <h2 style="margin-left:6px">Semaine du ${fmtD(monday, { day: 'numeric', month: 'long' })}</h2></div>
     ${edtDoc(iso(monday)) ? `<p class="small muted">Cours : <b class="mono">${fmtH(edtMinutes(monday))}</b> cette semaine${info ? ` · ${info.auto ? 'mis à jour automatiquement' : 'importé'} le ${fmtD(new Date(info.last), { day: 'numeric', month: 'short' })} à ${hm(info.last)}` : ''}. Tes créneaux perso se répètent chaque semaine.</p>`
       : `<div class="banner">Pas de cours pour cette semaine.<button class="btn sm" data-a="goto-edt">Emploi du temps</button></div>`}
+    <div class="banner ${vac ? '' : 'plan-normal'}"><span><b>${vac ? esc(vac) : 'Semaine de cours'}</b> · planning ${vac ? 'vacances' : 'normal'}${mode === 'auto' ? ' (automatique, vacances scolaires zone A)' : ' (choisi à la main)'}</span>
+      <div class="tabs2">${[['auto', 'Auto'], ['normal', 'Normal'], ['vacances', 'Vacances']].map(([v, l]) => `<button class="${mode === v ? 'on' : ''}" data-a="plan-mode" data-v="${v}">${l}</button>`).join('')}</div></div>
     <div class="week">${cols}</div>
-    <section class="panel" style="margin-top:16px"><h2>Équilibre de ta semaine type</h2>${tips || '<p class="empty">Aucun objectif défini.</p>'}</section>`;
+    ${vac ? '<p class="small muted">Les créneaux affichés sont ceux de ton planning vacances : touche-les pour les modifier. <button class="btn sm" data-a="vac-reset">Remettre le planning vacances par défaut</button></p>' : ''}
+    <section class="panel" style="margin-top:16px"><h2>Équilibre de ta semaine ${vac ? 'de vacances' : 'type'}</h2>${tips || '<p class="empty">Aucun objectif défini.</p>'}</section>`;
 }
 
 /* ---------- Trading ---------- */
 function vTrading() {
-  const s = sub.trading, titles = { dash: 'Tableau de bord', journal: 'Journal quotidien', trades: 'Mes trades', stats: 'Rapports', playbook: 'Mon setup', calc: 'Taille de position' };
-  return `${hero('Trading · Futures micro (MNQ, MES, MYM)', titles[s], `<div class="row">${seg2('trading', s, [['dash', 'Tableau de bord'], ['journal', 'Journal'], ['trades', 'Trades'], ['stats', 'Rapports'], ['playbook', 'Setup'], ['calc', 'Calculateur']])}<button class="btn primary" data-a="tf-new">+ Nouveau trade</button></div>`)}
-    ${{ dash: vDash, journal: vCal, trades: vJournal, stats: vStats, playbook: vPlaybook, calc: vCalc }[s]()}`;
+  const s = sub.trading, titles = { dash: 'Tableau de bord', news: 'News & annonces', journal: 'Journal quotidien', trades: 'Mes trades', stats: 'Rapports', coach: 'Coach : analyse et conseils', playbook: 'Mon setup', calc: 'Taille de position' };
+  return `${hero('Trading · MNQ, MES, MYM', titles[s], '<button class="btn primary" data-a="tf-new">+ Nouveau trade</button>')}
+    ${subnav('trading', s, [['dash', 'Tableau de bord'], ['news', 'News'], ['journal', 'Journal'], ['trades', 'Trades'], ['stats', 'Rapports'], ['coach', 'Coach'], ['playbook', 'Setup'], ['calc', 'Calculateur']])}
+    ${s === 'news' ? '' : mktBanner()}
+    ${{ dash: vDash, news: vNews, journal: vCal, trades: vJournal, stats: vStats, coach: vCoach, playbook: vPlaybook, calc: vCalc }[s]()}`;
 }
 function tradeRow(t) {
   const sc = t.planScore;
@@ -821,12 +1028,131 @@ function vStats() {
       <div class="tbl-wrap"><table><tr><th>Question</th><th class="n">Respectée</th><th class="n">R/trade si oui</th><th class="n">R/trade si non</th><th class="n">Écarts</th></tr>${qRows}</table></div></section></div>`}`;
 }
 
+/* ---------- Coach : analyse poussée des trades ---------- */
+const NEG_EMO = ['Impatient', 'Stressé', 'FOMO', 'Frustré'];
+const reliab = (n) => (n >= 30 ? 'fiable' : n >= 12 ? 'à confirmer' : 'indicatif');
+function coach(list, all) {
+  const out = [], st = tstats(list), n = st.n;
+  const R = (t) => Number(t.rr) || 0, tot = (l) => sum(l.map(R)), exp = (l) => (l.length ? tot(l) / l.length : 0);
+  const add = (o) => out.push({ gain: 0, ...o });
+  if (n < 5) return out;
+  // 1. L'avantage statistique
+  if (st.avgWin != null && st.avgLoss) {
+    const be = Math.abs(st.avgLoss) / (st.avgWin + Math.abs(st.avgLoss)), marge = (st.winrate || 0) - be;
+    add({ lvl: st.exp > 0 ? 'pos' : 'neg', tag: 'Avantage', n, title: st.exp > 0 ? `Ton système gagne ${fmtR(st.exp)} par trade` : `Ton système perd ${fmtR(st.exp)} par trade`,
+      text: `Gain moyen ${fmtR(st.avgWin)}, perte moyenne ${fmtR(st.avgLoss)} : il te faut ${pct(be)} de trades gagnants pour être à l’équilibre. Tu es à ${pct(st.winrate)}, soit une marge de ${marge >= 0 ? '+' : '−'}${Math.abs(Math.round(marge * 100))} points.`,
+      action: marge < 0 ? 'Réduis ta taille de moitié tant que l’espérance est négative, et travaille d’abord la sélection des trades (contexte, horaires) avant le volume.'
+        : marge < 0.08 ? 'Marge fine : un petit relâchement suffit à repasser dans le rouge. Priorité : laisser courir les gagnants jusqu’à l’objectif plutôt que prendre plus de trades.'
+        : 'Ton avantage est réel : ne change pas le système. Garde la même taille jusqu’à 30 trades réels, puis augmente progressivement.' });
+  }
+  // 2. Horaires
+  const off = list.filter((t) => t.time && sessionOf(t.time) === 'Hors horaires'), inn = list.filter((t) => !off.includes(t));
+  if (off.length >= 2) add({ lvl: tot(off) < 0 ? 'neg' : 'info', tag: 'Horaires', n: off.length, gain: Math.max(0, -tot(off)),
+    title: `${off.length} trades hors de tes horaires (${windowsTxt()}) : ${fmtR(tot(off))}`,
+    text: `Hors horaires : ${fmtR(exp(off))} par trade. Dans tes horaires : ${fmtR(exp(inn))} par trade.`,
+    action: exp(off) < exp(inn) ? 'Ferme la plateforme en dehors de tes créneaux : mets une alarme à la fin de chaque session.' : 'Ces trades hors horaires fonctionnent : si ça se confirme, élargis ta fenêtre officiellement plutôt que de trader en dehors.' });
+  const ses = groupBy(inn.filter((t) => t.time), (t) => sessionOf(t.time), sessionsOf().map((x) => x.name)).filter(([, l]) => l.length >= 3);
+  if (ses.length >= 2) {
+    const so = ses.map(([k, l]) => [k, l, exp(l)]).sort((a, b) => b[2] - a[2]), [bk, bl, be2] = so[0], [wk, wl, we] = so[so.length - 1];
+    add({ lvl: we < 0 ? 'neg' : 'info', tag: 'Session', n: bl.length + wl.length, gain: we < 0 ? -tot(wl) : 0,
+      title: `${bk} : ${fmtR(be2)} par trade · ${wk} : ${fmtR(we)} par trade`,
+      text: `${bk} : ${bl.length} trades, ${pct(tstats(bl).winrate)} de réussite. ${wk} : ${wl.length} trades, ${pct(tstats(wl).winrate)} de réussite.`,
+      action: we < 0 ? `Concentre ton risque sur ${bk}. Sur ${wk}, passe en observation ou divise ta taille par deux jusqu’à ce que la session redevienne positive.` : `Les deux sessions sont positives : garde les deux, en priorité ${bk}.` });
+  }
+  // 3. Fuites et forces par catégorie
+  const dims = [
+    ['Contexte', (t) => TREND_L[t.trend], (k) => `Évite les trades « ${k} » ou exige une confirmation de plus avant d’entrer.`],
+    ['Sens', (t) => t.order, (k) => `Tes ${k.toLowerCase()}s perdent : ne prends des ${k.toLowerCase()}s que quand la tendance de fond va clairement dans ce sens.`],
+    ['Actif', assetOf, (k) => `Arrête ${k} pour l’instant et concentre-toi sur l’actif où tu as un avantage.`],
+    ['Jour', (t) => DAYS[dayIndex(parseIso(t.date))], (k) => `Le ${k.toLowerCase()}, trade en taille réduite ou abstiens-toi tant que le jour reste négatif.`],
+    ['Émotion', (t) => t.emotion, (k) => `Quand tu te sens « ${k} », ne prends pas de trade : attends 15 minutes ou arrête la session.`],
+  ];
+  dims.forEach(([tag, fn, act]) => {
+    const g = groupBy(list, fn).filter(([, l]) => l.length >= 3);
+    if (g.length < 2) return;
+    g.filter(([, l]) => tot(l) < 0).forEach(([k, l]) => add({ lvl: 'neg', tag, n: l.length, gain: -tot(l), title: `${k} : ${fmtR(tot(l))} sur ${l.length} trades`,
+      text: `${fmtR(exp(l))} par trade (${pct(tstats(l).winrate)} de réussite), contre ${fmtR(st.exp)} en moyenne. Sans ces trades, ton total passerait de ${fmtR(st.total)} à ${fmtR(st.total - tot(l))}.`, action: act(k) }));
+    const best = g.map(([k, l]) => [k, l, exp(l)]).sort((a, b) => b[2] - a[2])[0];
+    if (tag === 'Émotion' && NEG_EMO.includes(best[0])) return;
+    if (best[2] > 0 && best[2] > st.exp * 1.3 && best[1].length >= 4) add({ lvl: 'pos', tag, n: best[1].length, title: `Ta force : ${best[0]} (${fmtR(best[2])} par trade)`,
+      text: `${best[1].length} trades, ${pct(tstats(best[1]).winrate)} de réussite, ${fmtR(tot(best[1]))} au total.`, action: 'C’est ton terrain de jeu : c’est là que tu peux prendre ton risque normal, voire un peu plus quand tout est aligné.' });
+  });
+  // 4. Rang du trade dans la journée et réaction après une perte
+  const days = groupBy(list, (t) => t.date), rank = new Map(), afterLoss = [], afterWin = [];
+  days.forEach(([, l]) => l.forEach((t, i) => { rank.set(t, i + 1); if (i) (l[i - 1].result === 'Perte' ? afterLoss : l[i - 1].result === 'Gain' ? afterWin : []).push(t); }));
+  const first = list.filter((t) => rank.get(t) === 1), later = list.filter((t) => rank.get(t) > 1);
+  if (later.length >= 3) add({ lvl: exp(later) < exp(first) && exp(later) < 0 ? 'neg' : 'info', tag: 'Fréquence', n: later.length, gain: exp(later) < 0 ? -tot(later) : 0,
+    title: `1er trade du jour : ${fmtR(exp(first))} · trades suivants : ${fmtR(exp(later))}`,
+    text: `${first.length} premiers trades contre ${later.length} trades pris ensuite dans la même journée.`,
+    action: exp(later) < 0 ? 'Ton meilleur trade est le premier. Règle : 1 trade par jour, 2 maximum si le premier est gagnant.' : 'Tu restes performant après le premier trade : ta limite actuelle de trades par jour te convient.' });
+  if (afterLoss.length >= 3) add({ lvl: exp(afterLoss) < 0 ? 'neg' : 'pos', tag: 'Après une perte', n: afterLoss.length, gain: exp(afterLoss) < 0 ? -tot(afterLoss) : 0,
+    title: `Trades pris juste après une perte : ${fmtR(exp(afterLoss))} par trade`, text: `${afterLoss.length} trades, ${fmtR(tot(afterLoss))} au total.`,
+    action: exp(afterLoss) < 0 ? 'Signe de revenge trading : après une perte, pause obligatoire de 30 minutes, ou fin de session si c’est la 2e.' : 'Tu gères bien tes pertes : tu ne cherches pas à te refaire.' });
+  if (afterWin.length >= 3 && exp(afterWin) < 0) add({ lvl: 'neg', tag: 'Après un gain', n: afterWin.length, gain: -tot(afterWin),
+    title: `Après un gain, tu rends ${fmtR(-tot(afterWin))}`, text: `${afterWin.length} trades pris juste après un gain : ${fmtR(exp(afterWin))} par trade.`,
+    action: 'Excès de confiance : après un trade gagnant, arrête-toi pour la journée ou ne reprends que sur un setup A+.' });
+  // 5. Règles du plan et erreurs
+  cfg().questions.map((q) => { const yes = list.filter((t) => t.answers && t.answers[q.id] === true), no = list.filter((t) => t.answers && t.answers[q.id] === false); return [q, yes, no, (exp(yes) - exp(no)) * no.length]; })
+    .filter(([, yes, no, c]) => no.length >= 2 && yes.length >= 2 && c > 0).sort((a, b) => b[3] - a[3]).slice(0, 2)
+    .forEach(([q, yes, no, c]) => add({ lvl: 'neg', tag: 'Règle', n: no.length, gain: c, title: `« ${q.text} » non respectée ${no.length} fois`,
+      text: `Respectée : ${fmtR(exp(yes))} par trade. Non respectée : ${fmtR(exp(no))} par trade. Ce manque de discipline t’a coûté environ ${num(c)} R.`,
+      action: { q1: 'Avant chaque entrée, vérifie que c’est bien une prise de liquidité valide selon les règles écrites dans l’onglet Setup.', q2: 'Attends la clôture de la bougie de confirmation : pas de confirmation, pas de trade.', q3: 'Place ton stop au moment même de l’entrée (ordre OCO) et ne le recule jamais.', q4: 'Calcule ta taille avec le calculateur avant chaque trade : jamais plus que le risque prévu.', q5: 'Pose ton TP et ton SL à l’entrée, puis ne touche plus au trade.', q6: `Trade uniquement pendant tes horaires (${windowsTxt()}) : mets une alarme à la fin de chaque session.`, q7: 'Après une perte ou un gros gain, pause de 30 minutes loin de l’écran avant tout nouveau trade.' }[q.id] || 'Écris cette règle sur un post-it devant ton écran et vérifie-la avant de cliquer.' }));
+  (cfg().mistakes || []).map((m) => [m, list.filter((t) => (t.mistakes || []).includes(m.id))]).filter(([, l]) => l.length >= 2 && tot(l) < 0).sort((a, b) => tot(a[1]) - tot(b[1])).slice(0, 2)
+    .forEach(([m, l]) => add({ lvl: 'neg', tag: 'Erreur', n: l.length, gain: -tot(l), title: `« ${m.name} » : ${fmtR(tot(l))} sur ${l.length} trades`, text: `${fmtR(exp(l))} par trade quand tu fais cette erreur.`,
+      action: { tot: 'Attends la clôture de la bougie de confirmation avant d’entrer.', tard: 'Si le prix est parti sans toi, laisse filer : un trade raté ne coûte rien.', stop: 'Ton stop est posé à l’entrée et ne recule jamais. Ordre OCO dès l’entrée.', sortie: 'Pose ton take profit dès l’entrée et ne touche plus au trade.', taille: 'Calcule ta taille avec le calculateur avant chaque trade, sans exception.', revenge: 'Après une perte : pause de 30 minutes loin de l’écran.', horsplan: 'Pas de setup « Prise de liquidité » valide = pas de trade.' }[m.id] || 'Note précisément ce qui a déclenché cette erreur dans ton journal du jour.' }));
+  // 6. Gestion des trades
+  const wins = list.filter((t) => t.result === 'Gain'), small = wins.filter((t) => R(t) < 1), bigL = list.filter((t) => t.result === 'Perte' && R(t) < -1.15), be = list.filter((t) => t.result === 'BE');
+  if (wins.length >= 4 && small.length / wins.length >= 0.35) add({ lvl: 'neg', tag: 'Sorties', n: wins.length, gain: sum(small.map((t) => Math.max(0, 1.5 - R(t)))) * 0.5,
+    title: `${pct(small.length / wins.length)} de tes gains font moins de 1 R`, text: `Tu coupes souvent tes gagnants trop tôt : ${small.length} gains sous 1 R sur ${wins.length}.`,
+    action: 'Laisse le take profit travailler. Si tu veux sécuriser, sors la moitié à 1 R et laisse courir le reste.' });
+  if (bigL.length >= 2) add({ lvl: 'neg', tag: 'Stop', n: bigL.length, gain: sum(bigL.map((t) => -1 - R(t))), title: `${bigL.length} pertes au-delà de −1 R`,
+    text: `Ces pertes dépassent ton risque prévu de ${fmtR(-sum(bigL.map((t) => -1 - R(t))))} au total : stop déplacé ou taille trop grosse.`, action: 'Utilise le calculateur avant chaque trade et ne déplace jamais ton stop contre toi.' });
+  if (n >= 8 && be.length / n >= 0.25) add({ lvl: 'info', tag: 'Break-even', n: be.length, title: `${pct(be.length / n)} de tes trades finissent à break-even`,
+    text: 'Remonter le stop au prix d’entrée trop vite te sort de trades qui auraient atteint l’objectif.', action: 'Ne passe à break-even qu’après 1 R de gain latent, ou après la cassure d’une structure.' });
+  // 7. Backtest contre réel
+  const real = all.filter((t) => t.source !== 'backtest'), bt = all.filter((t) => t.source === 'backtest');
+  if (real.length >= 5 && bt.length >= 5) { const gap = exp(bt) - exp(real);
+    add({ lvl: gap > 0.25 ? 'neg' : gap < -0.25 ? 'info' : 'pos', tag: 'Réel / backtest', n: real.length, title: `Réel ${fmtR(exp(real))} par trade · backtest ${fmtR(exp(bt))}`,
+      text: gap > 0.25 ? `Tu perds ${fmtR(gap)} par trade entre la théorie et la pratique : le setup marche, c’est l’exécution qui coince.` : gap < -0.25 ? 'Ton réel fait mieux que ton backtest : bonne exécution, mais ton backtest est peut-être trop sévère ou trop court.' : 'Ton réel est au niveau de ton backtest : ton exécution est bonne.',
+      action: gap > 0.25 ? 'Compare tes 5 derniers trades réels à tes trades de backtest (photos) : entrée, stop, sortie. Cherche la différence.' : 'Continue à backtester chaque semaine pour garder la confiance dans ton setup.' }); }
+  // 8. Dynamique récente
+  if (n >= 20) { const last = list.slice(-10), prev = list.slice(0, -10), d = exp(last) - exp(prev);
+    add({ lvl: d >= 0.1 ? 'pos' : d <= -0.3 ? 'neg' : 'info', tag: 'Tendance', n: 10, title: `10 derniers trades : ${fmtR(exp(last))} par trade (avant : ${fmtR(exp(prev))})`,
+      text: d >= 0.1 ? 'Tu progresses.' : d > -0.3 ? 'Résultats récents stables par rapport à ton historique.' : 'Tes résultats récents sont nettement en baisse par rapport à ton historique.',
+      action: d > -0.3 ? 'Garde la même routine, c’est elle qui paie.' : 'Réduis ta taille de moitié jusqu’à 5 trades gagnants, et relis ton journal des derniers jours pour trouver ce qui a changé.' }); }
+  // 9. Séries et risque en dollars
+  const acc = (cfg().accounts || [])[0], risk = riskOfAccount(acc);
+  if (st.worstL >= 2) add({ lvl: 'info', tag: 'Risque', n, title: `Pire série : ${st.worstL} pertes d’affilée · drawdown max ${fmtR(-st.dd)}`,
+    text: `Avec ${fmtUSD(risk).replace('+', '')} de risque par trade, ce drawdown représente ${fmtUSD(-st.dd * risk)}. Statistiquement, une série 1,5 fois plus longue finira par arriver.`,
+    action: `Vérifie que ton compte encaisse ${Math.ceil(st.worstL * 1.5)} pertes d’affilée (${fmtUSD(-Math.ceil(st.worstL * 1.5) * risk)}) sans toucher sa limite de perte. Sinon, baisse ton risque par trade.` });
+  return out;
+}
+function coachCard(c) {
+  return `<div class="coach-card ${c.lvl}"><div class="coach-h"><span class="ins-tag ${c.lvl}">${esc(c.tag)}</span><b>${c.title}</b></div>
+    <p>${c.text}</p><p class="coach-act"><b>À faire :</b> ${c.action}</p>
+    <p class="small muted">${c.n} trade${c.n > 1 ? 's' : ''} · ${reliab(c.n)}${c.gain > 0.05 ? ` · <span class="pos-t">jusqu’à ${fmtR(c.gain)} récupérables</span>` : ''}</p></div>`;
+}
+function vCoach() {
+  const all = tradesSorted(), list = filteredTrades(true), cs = coach(list, all);
+  if (list.length < 5) return `${dashFilters(true)}<section class="panel"><h2>Pas encore assez de trades</h2><p class="muted">Le coach a besoin d’au moins 5 trades sur la période choisie (${list.length} pour l’instant).</p></section>`;
+  const neg = cs.filter((c) => c.lvl === 'neg').sort((a, b) => b.gain - a.gain), pos = cs.filter((c) => c.lvl === 'pos'), info = cs.filter((c) => c.lvl === 'info');
+  const real = list.filter((t) => t.source !== 'backtest').length;
+  return `${dashFilters(true)}<div class="stack">
+    ${list.length < 30 ? `<div class="banner">Analyse sur ${list.length} trades : les conclusions marquées « indicatif » ou « à confirmer » demandent plus de trades. À partir de 30 trades, elles deviennent fiables.</div>` : ''}
+    ${!fSource && real && real < list.length ? `<p class="small muted" style="margin:0">Analyse sur tes trades réels et de backtest réunis. Choisis « Réel » en haut pour ne voir que tes vrais trades.</p>` : ''}
+    <section class="panel"><h2 style="margin-bottom:6px">Tes 3 priorités</h2><p class="small muted" style="margin-top:0">Classées selon ce qu’elles te coûtent en R.</p>
+      ${neg.slice(0, 3).map((c, i) => `<div class="prio"><span class="prio-n">${i + 1}</span><div><b>${c.title}</b><p class="small" style="margin:2px 0 0">${c.action}</p></div></div>`).join('') || '<p class="empty">Aucun point faible net : continue comme ça.</p>'}</section>
+    ${neg.length ? `<section class="panel"><h2>Ce qui te coûte de l’argent</h2>${neg.map(coachCard).join('')}</section>` : ''}
+    ${pos.length ? `<section class="panel"><h2>Ce qui marche</h2>${pos.map(coachCard).join('')}</section>` : ''}
+    ${info.length ? `<section class="panel"><h2>À surveiller</h2>${info.map(coachCard).join('')}</section>` : ''}</div>`;
+}
+
 /* ---------- Trading : tableau de bord, calendrier, playbook ---------- */
 let tUnit = lsGet('tunit') === '$' ? '$' : 'R', calMonth = null;
 const setupName = (id) => { const x = (cfg().setups || []).find((s) => s.id === id); return x ? x.name : ''; };
 const fmtUSD = (v) => { const r = Math.round((v || 0) * 100) / 100; if (r === 0) return '0 $'; return (r > 0 ? '+' : '−') + Math.abs(r).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' $'; };
 function pnlOf(t) {
-  if (t.pnl != null && t.pnl !== '' && !isNaN(Number(t.pnl))) return Number(t.pnl);
+  if (t.pnl != null && t.pnl !== '' && !isNaN(Number(t.pnl))) return Number(signFor(t.pnl, t.result));
   const p = Math.abs(Number(t.points)); if (!p || !t.result) return null;
   const sign = t.result === 'Perte' ? -1 : t.result === 'BE' ? 0 : 1;
   return sign * p * ASSETS[assetOf(t)].pt * (Number(t.contracts) || 1);
@@ -881,7 +1207,7 @@ function radarSvg(axes) {
     ${[0.25, 0.5, 0.75, 1].map((f) => `<polygon points="${ring(f)}" fill="none" stroke="var(--line)" stroke-width="1"/>`).join('')}
     ${axes.map((_, i) => { const [x, y] = pt(i, R); return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`; }).join('')}
     <polygon points="${poly}" fill="var(--accent)" fill-opacity=".18" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>
-    ${axes.map((a, i) => { const [x, y] = pt(i, R * Math.max(0.04, a[1])); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5"><title>${a[0]} : ${a[2]}</title></circle>`; }).join('')}
+    ${axes.map((a, i) => { const [x, y] = pt(i, R * Math.max(0.04, a[1])); return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="var(--accent)" stroke="var(--surface-solid)" stroke-width="1.5"><title>${a[0]} : ${a[2]}</title></circle>`; }).join('')}
     ${axes.map((a, i) => { const [x, y] = pt(i, R + 20), anchor = Math.abs(x - cx) < 6 ? 'middle' : x > cx ? 'start' : 'end'; return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="${anchor}" class="radar-l">${a[0]}</text>`; }).join('')}
   </svg>`;
 }
@@ -900,12 +1226,12 @@ function barsSvg(days) {
 }
 function vDash() {
   const raw = filteredTrades(true), list = inUnit(raw), missing = raw.length - list.length;
-  if (!raw.length) return `${dashFilters(true)}<section class="panel"><h2>Aucun trade sur cette période</h2><p class="muted">Enregistre un trade ou change de période.</p><button class="btn primary" data-a="tf-new">+ Nouveau trade</button></section>`;
+  if (!raw.length) return `${accountsStrip()}${dashFilters(true)}<section class="panel"><h2>Aucun trade sur cette période</h2><p class="muted">Enregistre un trade ou change de période.</p><button class="btn primary" data-a="tf-new">+ Nouveau trade</button></section>`;
   const st = tstats(list), days = byDay(list), green = days.filter((d) => d.v > 0).length, sc = tradeScore(list);
   const ratio = st.avgWin != null && st.avgLoss ? st.avgWin / Math.abs(st.avgLoss) : null;
   const pts = [{ v: 0, tip: 'Départ' }]; let cum = 0;
   list.forEach((t, i) => { cum += Number(t.rr) || 0; pts.push({ v: cum, label: t.date, tip: `Trade n° ${i + 1} · ${fmtD(parseIso(t.date), { day: 'numeric', month: 'short', year: '2-digit' })}<br>${fmtU(t.rr)}<br><b>Cumul ${fmtU(cum)}</b>` }); });
-  return `${dashFilters(true)}
+  return `${accountsStrip()}${dashFilters(true)}
   ${missing && tUnit === '$' ? `<div class="banner">${missing} trade(s) sans montant en $ ne sont pas comptés : indique les points ou le P&L en $ dans le trade.</div>` : ''}
   ${!list.length ? '<section class="panel"><p class="empty">Aucun trade avec un montant en $. Passe en R ou complète tes trades.</p></section>' : `<div class="stack">
     <div class="kpis">
@@ -922,6 +1248,9 @@ function vDash() {
       <section class="panel"><div class="panel-h"><h2>Résultat par jour</h2><span class="small muted">survole une barre</span></div>${barsSvg(days)}</section>
     </div>
     <section class="panel"><div class="panel-h"><h2>Courbe cumulée</h2><span class="small muted">Survole ou touche la courbe</span></div>${lineChart('eq', pts, { fmt: fmtU, zero: true })}</section>
+    ${(() => { const cs = coach(raw, tradesSorted()).filter((c) => c.lvl === 'neg').sort((a, b) => b.gain - a.gain).slice(0, 3);
+      return cs.length ? `<section class="panel"><div class="panel-h"><h2>Conseils du coach</h2><button class="btn sm" data-a="sub" data-k="trading" data-v="coach">Analyse complète</button></div>${cs.map((c, i) => `<div class="prio"><span class="prio-n">${i + 1}</span><div><b>${c.title}</b><p class="small" style="margin:2px 0 0">${c.action}</p></div></div>`).join('')}</section>` : ''; })()}
+    ${eventsPanel()}
     <section class="panel"><div class="panel-h"><h2>Derniers trades</h2><button class="btn sm" data-a="sub" data-k="trading" data-v="trades">Tout voir</button></div>${[...raw].reverse().slice(0, 6).map(tradeRow).join('')}</section>
   </div>`}`;
 }
@@ -1012,6 +1341,50 @@ function calcOut() {
       <td class="n">${num(x.tp)} pts</td><td class="n pos-t">${x.n ? fmtUSD(x.gain) : '–'}</td></tr>`).join('')}</table></div>
     <p class="small muted">1 contrat = ${r.rows.map((x) => `${x.k} ${fmtUSD(x.perC).replace('+', '')}`).join(' · ')} pour ${num(r.stop)} pts de stop. Le nombre de contrats est donné au dixième près (sans dépasser ton risque) : à toi de choisir l’arrondi au moment d’entrer.</p>`;
 }
+const round2 = (v) => Math.round(v * 100) / 100;
+const fmtMoney = (v) => (v == null || v === '' || isNaN(Number(v)) ? '–' : Number(v).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' $');
+function accProgress(a) {
+  const size = Number(a.size) || 25000, target = Number(a.target) || 26250, bal = a.balance == null || a.balance === '' ? null : Number(a.balance);
+  const goal = target - size, made = bal == null ? null : bal - size;
+  const pctv = bal == null || goal <= 0 ? 0 : Math.max(0, Math.min(1, made / goal));
+  return { size, target, bal, goal, made, pct: pctv, left: bal == null ? null : Math.max(0, target - bal), reached: bal != null && bal >= target };
+}
+const payoutsOf = (a) => (a.payouts || []).slice().sort((x, y) => (x.date < y.date ? 1 : -1));
+function accMeter(a) {
+  const p = accProgress(a);
+  if (a.phase === 'funded') {
+    const pos = payoutsOf(a), tot = sum(pos.map((x) => Number(x.amount) || 0));
+    return `<div class="acc-meter"><div class="row" style="justify-content:space-between"><span class="chip pos">Funded</span><span class="small muted">${pos.length} retrait${pos.length > 1 ? 's' : ''} · ${fmtMoney(tot)}</span></div>
+      <p class="small muted" style="margin:6px 0 0">Profit au-dessus du capital de départ : <b class="${p.made >= 0 ? 'pos-t' : 'neg-t'}">${p.made == null ? '–' : fmtUSD(p.made)}</b></p></div>`;
+  }
+  if (p.bal == null) return '<p class="small muted" style="margin:6px 0 0">Indique le solde pour suivre ta progression vers le funded.</p>';
+  return `<div class="acc-meter"><div class="row" style="justify-content:space-between"><span class="small"><b>Vers le funded</b> · ${Math.round(p.pct * 100)} %</span><span class="small muted">${p.reached ? 'Objectif atteint' : 'encore ' + fmtMoney(p.left)}</span></div>
+    <div class="track"><span style="width:${(p.pct * 100).toFixed(1)}%;background:${p.made < 0 ? 'var(--neg-fill)' : 'var(--accent)'}"></span></div>
+    <p class="small muted" style="margin:4px 0 0">${fmtMoney(p.size)} → ${fmtMoney(p.target)} · ${p.made >= 0 ? '+' : '−'}${fmtMoney(Math.abs(p.made))} sur ${fmtMoney(p.goal)}</p></div>`;
+}
+function accountsStrip() {
+  const accs = cfg().accounts || []; if (!accs.length) return '';
+  return `<div class="acc-strip">${accs.map((a) => `<div class="acc-mini"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><b class="grow" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</b><span class="chip ${a.phase === 'funded' ? 'pos' : ''}">${a.phase === 'funded' ? 'Funded' : 'Évaluation'}</span></div>
+    <div class="acc-bal">${fmtMoney(a.balance)}</div>${accMeter(a)}</div>`).join('')}
+    <button class="acc-mini acc-manage" data-a="sub" data-k="trading" data-v="calc"><span>Gérer mes comptes</span><small class="muted">solde, risque, funded, retraits</small></button></div>`;
+}
+function accCard(a, many) {
+  const p = accProgress(a), pos = payoutsOf(a);
+  return `<div class="acc-card"><div class="ex-card-h"><input data-acc="${a.id}" data-f="name" value="${esc(a.name)}" class="grow" aria-label="Nom du compte">
+      <select data-acc="${a.id}" data-f="phase" style="width:auto" aria-label="Phase"><option value="eval" ${a.phase !== 'funded' ? 'selected' : ''}>Évaluation</option><option value="funded" ${a.phase === 'funded' ? 'selected' : ''}>Funded</option></select>
+      ${many ? `<button class="icon-btn" data-a="acc-del" data-id="${a.id}" aria-label="Supprimer">✕</button>` : ''}</div>
+    <div class="f2"><label class="small">Solde actuel ($)<input type="number" min="0" step="0.01" inputmode="decimal" data-acc="${a.id}" data-f="balance" value="${a.balance ?? ''}" placeholder="ex : 25 000"></label>
+      <label class="small">Risque / trade<span class="row" style="flex-wrap:nowrap;gap:4px"><input type="number" min="0" step="0.25" inputmode="decimal" data-acc="${a.id}" data-f="risk" value="${a.risk}"><select data-acc="${a.id}" data-f="riskMode" style="width:auto"><option value="usd" ${a.riskMode !== 'pct' ? 'selected' : ''}>$</option><option value="pct" ${a.riskMode === 'pct' ? 'selected' : ''}>%</option></select></span></label>
+      <label class="small">Capital de départ ($)<input type="number" min="0" step="1000" inputmode="decimal" data-acc="${a.id}" data-f="size" value="${p.size}"></label>
+      <label class="small">Objectif funded ($)<input type="number" min="0" step="50" inputmode="decimal" data-acc="${a.id}" data-f="target" value="${p.target}"></label></div>
+    ${a.riskMode === 'pct' && !Number(a.balance) ? '<p class="small neg-t" style="margin:6px 0 0">Indique le solde pour calculer un risque en %.</p>' : ''}
+    ${accMeter(a)}
+    ${a.phase !== 'funded' && p.reached ? `<button class="btn primary block" style="margin-top:10px" data-a="acc-funded" data-id="${a.id}">Passer ce compte en funded</button>` : ''}
+    ${a.phase === 'funded' ? `<div class="fl" style="margin-top:10px"><span class="lbl">Retraits</span>
+      ${pos.length ? pos.map((x) => `<div class="item"><span class="grow">${fmtD(parseIso(x.date), { day: 'numeric', month: 'short', year: 'numeric' })}</span><b class="pos-t">${fmtMoney(x.amount)}</b><button class="icon-btn" data-a="po-del" data-id="${a.id}" data-po="${x.id}" aria-label="Supprimer le retrait">✕</button></div>`).join('') : '<p class="small muted" style="margin:0">Aucun retrait pour l’instant.</p>'}
+      <div class="row" style="margin-top:8px;flex-wrap:nowrap"><input type="date" id="po-date-${a.id}" value="${iso(new Date())}" style="width:auto"><input type="number" min="0" step="1" inputmode="decimal" id="po-amt-${a.id}" placeholder="Montant $" class="grow"><button class="btn" data-a="po-add" data-id="${a.id}">Ajouter</button></div>
+      <p class="small muted" style="margin:6px 0 0">Un retrait baisse aussi le solde du compte.</p></div>` : ''}</div>`;
+}
 function vCalc() {
   const accs = cfg().accounts || [], r = calcResult();
   return `<div class="grid">
@@ -1022,12 +1395,8 @@ function vCalc() {
         <label>Objectif (RR)<input id="calc-rr" type="number" min="0.5" step="0.5" inputmode="decimal" value="${r.rr}"></label></div>
       <div class="chips">${[5, 10, 15, 20, 30, 40].map((v) => `<button class="chip" data-a="calc-stop" data-v="${v}">${v} pts</button>`).join('')}</div>
       <div id="calc-out">${calcOut()}</div></div></section>
-    <section class="panel"><h2>${accs.length > 1 ? 'Mes comptes' : 'Mon compte'}</h2><p class="small muted" style="margin-top:2px">Le risque par trade de chaque compte remplit le calculateur. Quand tu auras plusieurs comptes, chaque trade pourra être rangé dans le sien.</p>
-      ${accs.map((a) => `<div class="acc-row"><input data-acc="${a.id}" data-f="name" value="${esc(a.name)}" aria-label="Nom du compte">
-        <label class="small">Solde ($)<input type="number" min="0" step="100" data-acc="${a.id}" data-f="balance" value="${a.balance ?? ''}" placeholder="facultatif"></label>
-        <label class="small">Risque / trade<span class="row" style="flex-wrap:nowrap;gap:4px"><input type="number" min="0" step="0.25" data-acc="${a.id}" data-f="risk" value="${a.risk}"><select data-acc="${a.id}" data-f="riskMode" style="width:auto"><option value="usd" ${a.riskMode !== 'pct' ? 'selected' : ''}>$</option><option value="pct" ${a.riskMode === 'pct' ? 'selected' : ''}>%</option></select></span></label>
-        ${accs.length > 1 ? `<button class="icon-btn" data-a="acc-del" data-id="${a.id}" aria-label="Supprimer">✕</button>` : '<span></span>'}</div>
-        ${a.riskMode === 'pct' && !Number(a.balance) ? '<p class="small neg-t" style="margin:0 0 8px">Indique le solde pour calculer un risque en %.</p>' : ''}`).join('')}
+    <section class="panel"><h2>${accs.length > 1 ? 'Mes comptes' : 'Mon compte'}</h2><p class="small muted" style="margin-top:2px">Comptes Lucid 25 000 $ en évaluation : à 26 250 $, passe-les en funded pour noter tes retraits. Chaque nouveau trade réel met le solde à jour tout seul.</p>
+      <div class="stack" style="gap:12px;margin:10px 0">${accs.map((a) => accCard(a, accs.length > 1)).join('')}</div>
       <button class="btn" data-a="acc-add">+ Ajouter un compte</button></section></div>`;
 }
 function onCalcInput() {
@@ -1061,11 +1430,11 @@ function lineChart(id, pts, { fmt, zero }) {
   const firstL = pts.find((p) => p.label), lastL = [...pts].reverse().find((p) => p.label);
   return `<div class="chart"><svg id="${id}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Courbe, valeur finale ${fmt(last.v)}">
     ${ticks.map((t) => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)" stroke-width="1" ${t === 0 && zero ? '' : 'stroke-dasharray="2 4"'}/><text x="${P.l - 8}" y="${y(t) + 4}" text-anchor="end">${fmt(t).replace(' R', '')}</text>`).join('')}
-    <path d="${area}" fill="var(--accent)" fill-opacity=".09"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${x(pts.length - 1)}" cy="${y(last.v)}" r="4.5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2"/>
+    <defs><linearGradient id="g-${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs><path d="${area}" fill="url(#g-${id})"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${x(pts.length - 1)}" cy="${y(last.v)}" r="4.5" fill="var(--accent)" stroke="var(--surface-solid)" stroke-width="2"/>
     ${firstL ? `<text x="${P.l}" y="${H - 8}">${fmtD(parseIso(firstL.label), { day: 'numeric', month: 'short', year: '2-digit' })}</text>` : ''}
     ${lastL ? `<text x="${W - P.r}" y="${H - 8}" text-anchor="end">${fmtD(parseIso(lastL.label), { day: 'numeric', month: 'short', year: '2-digit' })}</text>` : ''}
-    <line class="guide" x1="0" x2="0" y1="${P.t}" y2="${H - P.b}" stroke="var(--ink-2)" stroke-width="1" visibility="hidden"/><circle class="hdot" r="5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2" visibility="hidden"/></svg></div>`;
+    <line class="guide" x1="0" x2="0" y1="${P.t}" y2="${H - P.b}" stroke="var(--ink-2)" stroke-width="1" visibility="hidden"/><circle class="hdot" r="5" fill="var(--accent)" stroke="var(--surface-solid)" stroke-width="2" visibility="hidden"/></svg></div>`;
 }
 function bindCharts() {
   const tip = $('#tip');
@@ -1090,8 +1459,8 @@ function bindCharts() {
 const draft = () => localDraft || S.config.draft || null;
 function vMuscu() {
   const s = sub.muscu, d = draft();
-  return `${hero('Musculation', d && s === 'seance' ? esc(d.name || 'Séance en cours') : { seance: 'Ma séance', historique: 'Historique', progression: 'Progression', poids: 'Poids de corps', exercices: 'Exercices & programmes' }[s],
-    seg2('muscu', s, [['seance', d ? 'Séance en cours' : 'Séance'], ['historique', 'Historique'], ['progression', 'Progression'], ['poids', 'Poids'], ['exercices', 'Exercices']]))}
+  return `${hero('Musculation', d && s === 'seance' ? esc(d.name || 'Séance en cours') : { seance: 'Ma séance', historique: 'Historique', progression: 'Progression', poids: 'Poids de corps', exercices: 'Exercices & programmes' }[s])}
+    ${subnav('muscu', s, [['seance', d ? 'Séance en cours' : 'Séance'], ['historique', 'Historique'], ['progression', 'Progression'], ['poids', 'Poids'], ['exercices', 'Exercices']])}
     ${{ seance: vSeance, historique: vHisto, progression: vProg, poids: vPoids, exercices: vExos }[s]()}`;
 }
 function startPanel() {
@@ -1114,6 +1483,7 @@ function vSeance() {
         <button class="icon-btn" data-a="dr-move" data-i="${i}" data-v="-1" aria-label="Monter">↑</button><button class="icon-btn" data-a="dr-move" data-i="${i}" data-v="1" aria-label="Descendre">↓</button><button class="icon-btn" data-a="dr-ex-del" data-i="${i}" aria-label="Retirer">✕</button></div>
         <div class="last">${lp ? `Dernière fois (${fmtD(parseIso(lp.date), { day: 'numeric', month: 'short' })}) : ${fmtSets(lp.sets)}` : 'Première fois sur cet exercice'} · fourchette ${def.repMin || 8}–${def.repMax || 12} reps${/dégressi/i.test(exName(e.exId)) ? '<br>Dégressive : une ligne par palier, en baissant la charge.' : ''}</div>
         ${sg ? `<div class="sugg">${esc(sg)}</div>` : ''}
+        <input class="ex-note" data-exnote="${e.exId}" value="${esc(def.note || '')}" placeholder="Note / réglage (ex : cran 5)" aria-label="Note de l’exercice">
         <div class="sets"><span class="hd">N°</span><span class="hd">Reps</span><span class="hd">Charge (kg)</span><span class="hd">Fait</span><span></span>
         ${e.sets.map((st, j) => `<span class="no">${j + 1}</span><input inputmode="numeric" data-ex="${i}" data-set="${j}" data-f="reps" value="${st.reps}" placeholder="reps" aria-label="Répétitions série ${j + 1}"><input inputmode="decimal" data-ex="${i}" data-set="${j}" data-f="kg" value="${st.kg}" placeholder="0" aria-label="Charge série ${j + 1}"><button class="check set-check ${st.done ? 'on' : ''}" data-a="dr-set-done" data-i="${i}" data-j="${j}" aria-label="Série terminée">✓</button><button class="icon-btn" data-a="dr-set-del" data-i="${i}" data-j="${j}" aria-label="Supprimer la série">✕</button>`).join('')}</div>
         <button class="btn sm" style="margin-top:8px" data-a="dr-set-add" data-i="${i}">+ Série</button></div>`; }).join('')}
@@ -1204,7 +1574,7 @@ function renderRest() {
 /* ---------- Études ---------- */
 function vEtudes() {
   const s = sub.etudes;
-  return `${hero('BUT GEA 2 · GC2F · TPB', s === 'taches' ? 'Tâches & devoirs' : 'Mes notes', seg2('etudes', s, [['taches', 'Tâches'], ['notes', 'Notes']]))}${s === 'taches' ? vTaches() : vNotes()}`;
+  return `${hero('BUT GEA 2 · GC2F · TPB', s === 'taches' ? 'Tâches & devoirs' : 'Mes notes')}${subnav('etudes', s, [['taches', 'Tâches'], ['notes', 'Notes']])}${s === 'taches' ? vTaches() : vNotes()}`;
 }
 function vTaches() {
   const today = iso(new Date()), all = tasksList(), open = all.filter((t) => !t.done), done = all.filter((t) => t.done);
@@ -1262,7 +1632,7 @@ function vNotes() {
 /* ---------- Plus : Revue, Bilan, Réglages ---------- */
 function vPlus() {
   const s = sub.plus;
-  return `${hero('Vue d’ensemble', { revue: 'Revue de la semaine', bilan: 'Mon bilan', reglages: 'Réglages' }[s], seg2('plus', s, [['revue', 'Revue'], ['bilan', 'Bilan'], ['reglages', 'Réglages']]))}${{ revue: vRevue, bilan: vBilan, reglages: vReglages }[s]()}`;
+  return `${hero('Vue d’ensemble', { revue: 'Revue de la semaine', bilan: 'Mon bilan', reglages: 'Réglages' }[s])}${subnav('plus', s, [['revue', 'Revue'], ['bilan', 'Bilan'], ['reglages', 'Réglages']])}${{ revue: vRevue, bilan: vBilan, reglages: vReglages }[s]()}`;
 }
 function vRevue() {
   const monday = addDays(mondayOf(new Date()), reviewOffset * 7), from = iso(monday), to = iso(addDays(monday, 6)), key = from;
@@ -1313,7 +1683,7 @@ function pushPanel() {
   const supported = 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
   if (!supported) return `<p class="small muted">${isIOS() && !isStandalone() ? 'Sur iPhone, ouvre l’appli depuis son icône de l’écran d’accueil (pas depuis Safari) pour activer les notifications.' : 'Ce navigateur ne gère pas les notifications.'}</p>`;
   const perm = Notification.permission, on = perm === 'granted' && lsGet('push') === '1';
-  return `<p class="small muted">Reçois une notification à l’heure du rappel de chaque tâche, et la veille de chaque devoir à 18h. À activer sur chaque appareil (téléphone et ordinateur).</p>
+  return `<p class="small muted">Reçois une notification à l’heure du rappel de chaque tâche, la veille de chaque devoir à 18h, et la veille du CPI et des résultats des 9 plus grosses entreprises du Nasdaq / S&P 500 à 19h. À activer sur chaque appareil (téléphone et ordinateur).</p>
     ${on ? '<div class="ok-box">Notifications activées sur cet appareil.</div>' : perm === 'denied' ? '<div class="warn-box">Notifications bloquées : autorise-les dans les réglages de l’appareil (iPhone : Réglages → Notifications → Organisation).</div>' : ''}
     <div class="row" style="margin-top:8px">${on ? '' : '<button class="btn primary" data-a="push-enable">Activer sur cet appareil</button>'}${on ? '<button class="btn" data-a="push-test">Envoyer une notification de test</button>' : ''}</div>`;
 }
@@ -1326,11 +1696,13 @@ function vReglages() {
       <p class="small muted">${sb ? 'Ton emploi du temps se recharge tout seul toutes les 6 heures depuis UPPlanning.' : 'Active la synchronisation pour la mise à jour automatique, ou importe un fichier .ics.'}</p>
       <div class="row" style="margin:10px 0">${sb ? '<button class="btn primary" data-a="edt-refresh">Mettre à jour maintenant</button>' : ''}<button class="btn" data-a="ics-import">Importer un fichier .ics</button></div>
       <label>Masquer les cours contenant (séparés par des virgules)<input data-cfg="edtHide" value="${esc(c.edtHide)}" placeholder="ex : Allemand, Italien, TPA"></label></section>
-    <section class="panel"><h2>Notifications</h2>${pushPanel()}${(() => { const up = cpiUpcoming(); return up.length ? `<p class="small muted" style="margin-top:10px">Annonce du CPI américain : rappel la veille à 19:00. Prochaine : ${fmtD(cpiTime(up[0]), { weekday: 'long', day: 'numeric', month: 'long' })} à ${hm(cpiTime(up[0]))}.</p>${up.length <= 3 ? '<div class="warn-box">Plus que ' + up.length + ' date(s) CPI connues : demande à Claude d’ajouter le calendrier de l’année suivante.</div>' : ''}` : '<div class="warn-box">Plus aucune date CPI connue : demande à Claude d’ajouter le calendrier de l’année suivante.</div>'; })()}</section>
-    <section class="panel"><h2>Apparence</h2><div class="seg" style="margin-top:8px">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button class="${theme === v ? 'on' : ''}" data-a="theme-set" data-v="${v}">${l}</button>`).join('')}</div></section>
+    ${agendaPanel()}
+    <section class="panel"><h2>Notifications</h2>${pushPanel()}${(() => { const e = earnList()[0]; return e ? `<p class="small muted" style="margin-top:10px">Résultats des 9 plus grosses capitalisations, emploi US, Fed : rappel la veille à 19:00 (tout est dans Trading → News). Prochains résultats : ${esc(e.name)}, ${fmtD(parseIso(e.date), { weekday: 'long', day: 'numeric', month: 'long' })}${e.at ? ' à ' + hm(e.at) : ''}.</p>` : ''; })()}${(() => { const up = cpiUpcoming(); return up.length ? `<p class="small muted" style="margin-top:10px">Annonce du CPI américain : rappel la veille à 19:00. Prochaine : ${fmtD(cpiTime(up[0]), { weekday: 'long', day: 'numeric', month: 'long' })} à ${hm(cpiTime(up[0]))}.</p>${up.length <= 3 ? '<div class="warn-box">Plus que ' + up.length + ' date(s) CPI connues : demande à Claude d’ajouter le calendrier de l’année suivante.</div>' : ''}` : '<div class="warn-box">Plus aucune date CPI connue : demande à Claude d’ajouter le calendrier de l’année suivante.</div>'; })()}</section>
+    <section class="panel"><h2>Apparence</h2><div class="tabs2" style="margin-top:10px">${[['auto', 'Automatique'], ['light', 'Clair'], ['dark', 'Sombre']].map(([v, l]) => `<button class="${theme === v ? 'on' : ''}" data-a="theme-set" data-v="${v}">${l}</button>`).join('')}</div></section>
     <section class="panel"><h2>Règles de trading</h2><p class="small muted">Utilisées pour t’alerter quand tu enregistres un trade réel.</p>
       <div class="f2"><label>Trades max / jour<input type="number" min="1" data-cfg="rules.maxTrades" value="${c.rules.maxTrades}"></label><label>Perte max / jour (R)<input type="number" min="0.5" step="0.5" data-cfg="rules.maxLossR" value="${c.rules.maxLossR}"></label>
-      <label>Début de session<input type="time" data-cfg="rules.start" value="${c.rules.start}"></label><label>Fin de session<input type="time" data-cfg="rules.end" value="${c.rules.end}"></label></div>
+</div>
+      ${sessionsOf().map((x, i) => `<div class="f2" style="margin-top:8px"><label>${esc(x.name)} : début<input type="time" data-cfg="rules.sessions.${i}.start" value="${x.start}"></label><label>Fin<input type="time" data-cfg="rules.sessions.${i}.end" value="${x.end}"></label></div>`).join('')}
       <p class="lbl" style="margin-top:14px">Questions posées après chaque trade</p>
       ${c.questions.map((q) => `<div class="qrow"><input data-q="${q.id}" value="${esc(q.text)}" aria-label="Question"><button class="icon-btn" data-a="q-del" data-id="${q.id}" aria-label="Supprimer">✕</button></div>`).join('')}
       <div class="qrow"><input id="new-q" placeholder="Nouvelle question (Oui = règle respectée)"><button class="icon-btn" data-a="q-add" aria-label="Ajouter" style="color:var(--accent)">＋</button></div></section>
@@ -1359,11 +1731,12 @@ function askConfirm(msg, yes, fn) {
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 3400); }
 
-function openBlock(id, day) {
-  const b = id ? cfg().blocks.find((x) => x.id === id) : { activityId: 'revis', day: day ?? 0, start: '18:00', end: '19:00', title: '' };
+function openBlock(id, day, key) {
+  key = id ? ((cfg().vacBlocks || []).some((x) => x.id === id) ? 'vacBlocks' : 'blocks') : key || 'blocks';
+  const b = id ? findBlock(id) : { activityId: 'revis', day: day ?? 0, start: '18:00', end: '19:00', title: '' };
   if (!b) return;
-  sheet = { kind: 'block', id };
-  openSheet(`<h3>${id ? 'Modifier le créneau' : 'Nouveau créneau perso'}</h3><p class="small muted" style="margin-top:2px">Il se répète chaque semaine. Pour la muscu, mets le nom du programme (Push, Pull…) dans le détail pour démarrer la séance en un clic.</p>
+  sheet = { kind: 'block', id, key };
+  openSheet(`<h3>${id ? 'Modifier le créneau' : 'Nouveau créneau perso'}${key === 'vacBlocks' ? ' · vacances' : ''}</h3><p class="small muted" style="margin-top:2px">${key === 'vacBlocks' ? 'Planning des vacances : il se répète chaque semaine de vacances.' : 'Il se répète chaque semaine de cours.'} Pour la muscu, mets le nom du programme (Push, Pull…) dans le détail pour démarrer la séance en un clic.</p>
     <div class="stack" style="gap:10px;margin-top:10px"><label>Activité<select id="b-act">${actOptions(b.activityId)}</select></label>
     <label>Jour<select id="b-day">${DAYS.map((d, i) => `<option value="${i}" ${i === b.day ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
     <div class="f2"><label>Début<input type="time" id="b-start" value="${b.start}"></label><label>Fin<input type="time" id="b-end" value="${b.end}"></label></div>
@@ -1398,12 +1771,15 @@ function tradeWarnings(t) {
   const R = cfg().rules, others = tradesOn(t.date, sheet.id), r = sum(others.map((x) => x.rr)), out = [];
   if (others.length >= R.maxTrades) out.push(`Tu as déjà pris ${others.length} trade(s) ce jour-là, ta limite est de ${R.maxTrades}.`);
   if (r <= -R.maxLossR) out.push(`Ta perte du jour atteint déjà ${fmtR(r)} (limite ${R.maxLossR} R).`);
-  if (t.time && (t.time < R.start || t.time > R.end)) out.push(`${t.time} est en dehors de ta fenêtre de trading (${R.start}–${R.end}).`);
+  if (t.time && sessionOf(t.time) === 'Hors horaires') out.push(`${t.time} est en dehors de tes horaires de trading (${windowsTxt()}).`);
   return out.map((w) => `<div class="warn-box">${w}</div>`).join('');
 }
 function renderTrade() {
   const t = sheet.t, step = sheet.step;
   const seg = (k, opts, extra = '') => `<div class="seg ${extra}">${opts.map(([v, l]) => `<button type="button" class="${t[k] === v ? 'on' : ''}" data-a="tf-set" data-k="${k}" data-v="${v}">${l}</button>`).join('')}</div>`;
+  const sg = t.result === 'Perte' ? '−' : t.result === 'Gain' ? '+' : '';
+  const mag = (v) => (v === '' || v == null || isNaN(Number(v)) ? '' : Math.abs(Number(v)));
+  const signed = (id, v, attrs) => `<span class="signed ${sg === '−' ? 'neg' : sg === '+' ? 'pos' : ''}"><i aria-hidden="true">${sg}</i><input id="${id}" type="number" min="0" inputmode="decimal" value="${mag(v)}" ${attrs}></span>`;
   const steps = `<div class="steps"><span class="${step === 1 ? 'on' : ''}">1 · Le trade</span><span class="${step === 2 ? 'on' : ''}">2 · Ton plan</span><span class="${step === 3 ? 'on' : ''}">3 · Bilan</span></div>`;
   if (step === 1) {
     openSheet(`<div class="sheet-h"><h3>${sheet.id ? 'Modifier le trade' : 'Nouveau trade'}</h3><span class="chip mono">${assetOf(t)} · ${ASSETS[assetOf(t)].name}</span></div>${steps}
@@ -1413,10 +1789,11 @@ function renderTrade() {
       <div class="fl"><span class="lbl">Ordre</span>${seg('order', [['Long', '↑ Long (achat)'], ['Short', '↓ Short (vente)']])}</div>
       <div class="fl"><span class="lbl">Tendance</span>${seg('trend', TRENDS)}</div>
       <div class="fl"><span class="lbl">Résultat</span>${seg('result', [['Gain', 'Gain'], ['Perte', 'Perte'], ['BE', 'Break-even']], 'yn')}</div>
-      <div class="f3"><label>RR obtenu<input id="tf-rr" type="number" step="0.1" inputmode="decimal" value="${t.rr}" placeholder="ex : 2 ou -1"></label>
+      <div class="f3"><label>RR obtenu${signed('tf-rr', t.rr, `step="0.1" placeholder="ex : 2" ${t.result === 'BE' ? 'disabled' : ''}`)}</label>
         <label>Contrats<input id="tf-contracts" type="number" min="1" inputmode="numeric" value="${t.contracts}" placeholder="1"></label>
         <label>Points<input id="tf-points" type="number" step="0.25" inputmode="decimal" value="${t.points}" placeholder="facultatif"></label></div>
-      <label style="margin-top:10px">P&L en $ (frais compris, facultatif)<input id="tf-usd" type="number" step="0.01" inputmode="decimal" value="${t.pnl}" placeholder="calculé avec les points si vide"></label>
+      <label style="margin-top:10px">P&L en $ (frais compris, facultatif)${signed('tf-usd', t.pnl, 'step="0.01" placeholder="calculé avec les points si vide"')}</label>
+      <p class="small muted" style="margin:6px 0 0">Tape les montants sans signe : le « − » est ajouté tout seul quand le résultat est « Perte ».</p>
       ${(cfg().setups || []).length > 1 ? `<div class="fl"><span class="lbl">Setup (playbook)</span>${seg('setup', [['', 'Aucun'], ...cfg().setups.map((x) => [x.id, esc(x.name)])])}</div>` : ''}
       ${(cfg().accounts || []).length > 1 ? `<div class="fl"><span class="lbl">Compte</span>${seg('account', cfg().accounts.map((x) => [x.id, esc(x.name)]))}</div>` : ''}
       <p class="small muted" id="tf-pnl">${pnlText(t)}</p>
@@ -1439,6 +1816,7 @@ function renderTrade() {
       return `<div class="bad-box"><b>${esc(q.text)}</b><br><span class="small">Historique : respectée ${yes.n ? fmtR(yes.exp) : '–'} / trade · non respectée ${fmtR(no.exp)} / trade (${no.n} fois)</span></div>`; }).join('');
     openSheet(`<div class="sheet-h"><h3>Trade enregistré</h3></div>${steps}
       <div class="row" style="gap:18px;margin:6px 0 10px"><div><div class="lbl">Plan suivi</div><div class="score ${t.planScore === 1 ? 'pos-t' : t.planScore >= 0.7 ? '' : 'neg-t'}">${pct(t.planScore)}</div></div><div><div class="lbl">Résultat</div><div class="score ${rCls(t.rr)}">${fmtR(t.rr)}</div></div></div>
+      ${sheet.balNote ? `<div class="ok-box">${sheet.balNote}</div>` : ''}
       ${(t.photos || []).length ? photoStrip(t.photos, false) : ''}
       ${broken.length ? `<p style="margin:0 0 4px">${broken.length} écart(s) avec ton plan :</p>${lines}` : '<div class="ok-box">Plan suivi à 100 %. Quel que soit le résultat, c’est un trade bien exécuté.</div>'}
       ${t.source === 'backtest' ? '' : day.length >= R.maxTrades || rDay <= -R.maxLossR ? `<div class="bad-box"><b>Limite du jour atteinte</b> (${day.length} trades, ${fmtR(rDay)}). Arrête de trader aujourd’hui.</div>` : `<p class="small muted">Aujourd’hui : ${day.length} trade(s), ${fmtR(rDay)}.</p>`}
@@ -1551,6 +1929,89 @@ function cpiBanner() {
   const days = daysUntil(d); if (days > 1) return '';
   return `<div class="banner"><b>${days === 0 ? 'Aujourd’hui' : 'Demain'} à ${hm(cpiTime(d))} : annonce du CPI américain.</b> Forte volatilité attendue sur MNQ, MES et MYM : adapte ton risque ou reste à l’écart pendant l’annonce.</div>`;
 }
+/* ---- Annonces marché : résultats des 9 plus grosses capitalisations + annonces US (rangées par Claude dans config/events) ---- */
+const evDoc = () => S.config.events || {};
+const earnList = () => (evDoc().earnings || []).filter((e) => e.date >= iso(new Date())).sort((a, b) => ((a.at || a.date) < (b.at || b.date) ? -1 : 1));
+const earnWhen = (e) => (e.at ? `vers ${hm(e.at).replace(':', 'h')}${e.est ? ' (heure habituelle)' : ''}` : e.when === 'amc' ? 'après la clôture US' : e.when === 'bmo' ? 'avant l’ouverture US' : 'heure à confirmer');
+function inMySession(at) {
+  if (!at) return null; const m = toMin(hm(at));
+  return sessionsOf().find((x) => m >= toMin(x.start) - 15 && m <= toMin(x.end)) || null;
+}
+/* Toutes les annonces à venir, triées : { at (Date|null), date, name, kind, imp, sub } */
+function mktEvents(days = 120) {
+  const today = iso(new Date()), lim = iso(addDays(new Date(), days)), out = [];
+  cpiUpcoming().forEach((d) => out.push({ at: cpiTime(d), date: d, name: 'CPI américain (inflation)', kind: 'cpi', imp: 'fort' }));
+  (evDoc().macro || []).forEach((e) => { const at = e.at ? new Date(e.at) : null; out.push({ at, date: at ? iso(at) : e.date, name: e.name, kind: e.imp === 'info' ? 'info' : 'macro', imp: e.imp }); });
+  earnList().forEach((e) => { const at = e.at ? new Date(e.at) : null;
+    out.push({ at, date: e.date, name: 'Résultats ' + e.name, kind: 'earn', imp: 'fort', est: e.est || !e.confirmed, confirmed: e.confirmed, e }); });
+  return out.filter((x) => x.date >= today && x.date <= lim && (!x.at || x.at.getTime() > Date.now() - 2 * 3600e3))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at ? a.at.getTime() : 0) - (b.at ? b.at.getTime() : 0)));
+}
+const dayLabel = (d) => { const n = daysUntil(d); return n === 0 ? 'Aujourd’hui' : n === 1 ? 'Demain' : cap(fmtD(parseIso(d), { weekday: 'long', day: 'numeric', month: 'long' })); };
+function mktRow(x) {
+  const ses = inMySession(x.at);
+  const chips = [x.kind === 'info' ? '<span class="chip">Marché fermé / horaires réduits</span>' : `<span class="chip ${x.imp === 'fort' ? 'neg' : 'warn'}">${x.imp === 'fort' ? 'Fort impact' : 'Impact moyen'}</span>`,
+    ses ? `<span class="chip warn">Pendant ta session · ${esc(ses.name)}</span>` : '',
+    x.kind === 'earn' && x.est ? '<span class="chip">À confirmer</span>' : ''].filter(Boolean).join('');
+  const sub = x.kind === 'earn' ? `Après la clôture US${x.e.eps != null ? ` · bénéfice par action attendu ${num(x.e.eps)} $` : ''}${x.est ? ' · heure habituelle' : ''}`
+    : x.kind === 'cpi' ? 'Inflation US : la plus grosse volatilité du mois' : x.kind === 'info' ? 'Horaires de la bourse américaine modifiés' : '';
+  return `<div class="mkt-row ${x.kind} imp-${x.kind === 'info' ? 'info' : x.imp === 'fort' ? 'fort' : 'moyen'}"><div class="mkt-t">${x.at ? `<b>${hm(x.at)}</b>` : '<b>—</b>'}</div><span class="rail"></span>
+    <div class="grow"><div class="t">${esc(x.name)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}<div class="mkt-chips">${chips}</div></div></div>`;
+}
+/* Bandeau dans Trading la veille et le jour d'une annonce forte */
+function mktBanner(here) {
+  const soon = mktEvents(1).filter((x) => x.imp === 'fort' || x.kind === 'info'); if (!soon.length) return '';
+  const g = groupBy(soon, (x) => x.date);
+  return `<div class="banner mkt-banner">${g.map(([d, l]) => `<b>${daysUntil(d) === 0 ? 'Aujourd’hui' : 'Demain'} :</b> ${l.map((x) => `${esc(x.name)}${x.at ? ' à ' + hm(x.at) : ''}`).join(' · ')}`).join('<br>')}
+    <span class="small">Forte volatilité possible sur MNQ, MES et MYM : adapte ton risque ou reste à l’écart pendant l’annonce.</span>
+    ${here ? '' : '<button class="btn sm" data-a="sub" data-k="trading" data-v="news">Voir les news</button>'}</div>`;
+}
+
+function eventsPanel() {
+  const ev = mktEvents(21).filter((x) => x.kind !== 'info').slice(0, 5);
+  if (!ev.length) return '';
+  return `<section class="panel"><div class="panel-h"><h2>Annonces à venir</h2><button class="btn sm" data-a="sub" data-k="trading" data-v="news">Tout voir</button></div>
+    ${ev.map((x) => { const n = daysUntil(x.date); return `<div class="item"><span class="chip ${n <= 1 ? 'warn' : ''}">${n === 0 ? 'Auj.' : n === 1 ? 'Demain' : 'J-' + n}</span><div class="grow"><b>${esc(x.name)}</b><div class="small muted">${cap(fmtD(parseIso(x.date), { weekday: 'long', day: 'numeric', month: 'long' }))}${x.at ? ' à ' + hm(x.at) : ''}${x.est ? ' (à confirmer)' : ''}</div></div></div>`; }).join('')}</section>`;
+}
+/* ---- Actualités (fonction Supabase « news », flux RSS Investing.com / Google Actualités) ---- */
+let news = (() => { try { return JSON.parse(lsGet('news') || 'null'); } catch (e) { return null; } })(), newsLoading = false, newsErr = '', newsTag = 'tout', newsTry = 0;
+async function loadNews(force) {
+  if (!sb || newsLoading) return;
+  if (!force && ((news && Date.now() - news.at < 5 * 60e3) || Date.now() - newsTry < 60e3)) return;
+  newsTry = Date.now(); newsLoading = true; newsErr = ''; scheduleRender();
+  try {
+    const { data, error } = await sb.functions.invoke('news', { method: 'GET' });
+    if (error) throw error;
+    news = data; lsSet('news', JSON.stringify(data));
+  } catch (e) { newsErr = 'Actualités indisponibles pour le moment.'; }
+  newsLoading = false; scheduleRender();
+}
+const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'à l’instant' : m < 60 ? `il y a ${m} min` : m < 24 * 60 ? `il y a ${Math.round(m / 60)} h` : fmtD(new Date(t), { weekday: 'short', day: 'numeric', month: 'short' }) + ' ' + hm(t); };
+function vNews() {
+  setTimeout(() => loadNews(false), 0);
+  const ev = mktEvents(45), g = groupBy(ev, (x) => x.date);
+  const earn = earnList();
+  const tags = [['tout', 'Tout'], ['fj', 'FinancialJuice'], ['marche', 'À la une'], ['geants', 'Les 9 géants'], ['actions', 'Actions'], ['eco', 'Économie']];
+  const items = ((news && news.items) || []).filter((n) => newsTag === 'tout' || (n.tags || []).includes(newsTag)).slice(0, 40);
+  return `${mktBanner(true)}<div class="grid news-grid">
+    <section class="panel"><div class="panel-h"><h2>Agenda des annonces</h2><span class="small muted">heures de Paris</span></div>
+      ${g.length ? g.map(([d, l]) => `<div class="mkt-day"><div class="mkt-day-h"><span>${dayLabel(d)}</span>${daysUntil(d) > 1 ? `<span class="chip">J-${daysUntil(d)}</span>` : ''}</div>${l.map(mktRow).join('')}</div>`).join('')
+        : '<p class="empty">Aucune annonce connue pour les prochaines semaines.</p>'}
+      <p class="small muted" style="margin-top:10px">Notification la veille à 19h pour le CPI, l’emploi US (NFP), la Fed, l’inflation PCE et les résultats des 9 géants. ${sessionsOf().map((x) => `${esc(x.name)} ${x.start}–${x.end}`).join(' · ')} : les annonces qui tombent dans tes sessions sont signalées.</p></section>
+    <section class="panel"><div class="panel-h"><h2>Résultats des 9 géants</h2><span class="small muted">Nasdaq · S&amp;P 500</span></div>
+      ${earn.length ? `<div class="tbl-wrap"><table><tr><th>Entreprise</th><th>Date</th><th class="n">Heure</th><th class="n">BPA attendu</th></tr>
+        ${earn.map((e) => `<tr><td><b>${esc(e.name)}</b> <span class="muted small mono">${esc(e.s || '')}</span></td><td>${cap(fmtD(parseIso(e.date), { weekday: 'short', day: 'numeric', month: 'short' }))}${daysUntil(e.date) <= 7 ? ` <span class="chip warn">J-${daysUntil(e.date)}</span>` : ''}</td><td class="n mono">${e.at ? hm(e.at) : '—'}${e.confirmed ? '' : '<div class="small muted">à confirmer</div>'}</td><td class="n mono">${e.eps != null ? num(e.eps) + ' $' : '—'}</td></tr>`).join('')}</table></div>
+        <p class="small muted" style="margin-top:8px">Les résultats tombent après la clôture de Wall Street (22h à Paris) : le gros mouvement se voit sur les futures le soir même et à l’ouverture du lendemain (15h30). Liste remise à jour par Claude.</p>` : '<p class="empty">Aucune date connue.</p>'}</section>
+    <section class="panel news-panel"><div class="panel-h"><h2>Actualités</h2><button class="btn sm" data-a="news-refresh">${newsLoading ? 'Chargement…' : 'Actualiser'}</button></div>
+      <div class="tabs2 news-tabs">${tags.map(([v, l]) => `<button class="${newsTag === v ? 'on' : ''}" data-a="news-tag" data-v="${v}">${l}</button>`).join('')}</div>
+      ${newsErr ? `<div class="warn-box">${newsErr}</div>` : ''}
+      ${items.length ? `<div class="news-list">${items.map((n) => `<a class="news-item" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">
+          ${n.img ? `<img src="${esc(n.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+          <div class="grow"><div class="t">${esc(n.title)}</div><div class="s">${esc(n.src)} · ${ago(n.t)}${(n.tags || []).includes('geants') ? ' · <span class="accent-t">9 géants</span>' : ''}</div></div></a>`).join('')}</div>`
+        : `<p class="empty">${newsLoading ? 'Chargement des actualités…' : sb ? 'Aucune actualité dans cette catégorie.' : 'Les actualités nécessitent la synchronisation.'}</p>`}
+      ${news ? `<p class="small muted" style="margin-top:8px">Mis à jour ${ago(news.at)} · sources : FinancialJuice (en anglais, en direct), Investing.com, Google Actualités.</p>` : ''}</section>
+  </div>`;
+}
 async function syncCpi() {
   if (!sb || !user) return;
   const rows = cpiUpcoming().map((d) => {
@@ -1593,7 +2054,7 @@ function stopTimer(logIt) {
 const A = {
   close: () => closeSheet(),
   'confirm-yes': () => { const f = confirmFn; closeSheet(); if (f) f(); },
-  sub: (el) => { if (el.dataset.k === 'unit') { tUnit = el.dataset.v; lsSet('tunit', tUnit); render(); return; } sub[el.dataset.k] = el.dataset.v; lsSet('sub-' + el.dataset.k, el.dataset.v); render(); },
+  sub: (el) => { if (el.dataset.k === 'unit') { tUnit = el.dataset.v; lsSet('tunit', tUnit); render(); return; } sub[el.dataset.k] = el.dataset.v; lsSet('sub-' + el.dataset.k, el.dataset.v); render(); animateView(); },
   signup: () => doAuth(true),
   logout: () => askConfirm('Te déconnecter de cet appareil ?', 'Se déconnecter', async () => { await sb.auth.signOut(); user = null; loaded = false; S = emptyS(); showLogin(); }),
   theme: () => { const cur = lsGet('theme') || 'auto', nxt = cur === 'auto' ? 'dark' : cur === 'dark' ? 'light' : 'auto'; applyTheme(nxt); toast({ auto: 'Thème automatique', dark: 'Thème sombre', light: 'Thème clair' }[nxt]); },
@@ -1603,20 +2064,23 @@ const A = {
   'goto-review': () => { tab = 'plus'; sub.plus = 'revue'; reviewOffset = 0; render(); scrollTo(0, 0); },
 
   wk: (el) => { const v = Number(el.dataset.v); weekOffset = v === 0 ? 0 : weekOffset + v; render(); },
-  'blk-new': (el) => openBlock(null, Number(el.dataset.day)),
+  'blk-new': (el) => openBlock(null, Number(el.dataset.day), el.dataset.key),
   'blk-edit': (el) => openBlock(el.dataset.id),
   'blk-save': () => {
     const data = { activityId: $('#b-act').value, day: Number($('#b-day').value), start: $('#b-start').value, end: $('#b-end').value, title: $('#b-title').value.trim() };
     if (!data.start || !data.end || toMin(data.end) <= toMin(data.start)) { $('#b-err').textContent = 'L’heure de fin doit être après l’heure de début.'; return; }
     const id = sheet.id;
-    setCfg((c) => { if (id) Object.assign(c.blocks.find((b) => b.id === id), data); else c.blocks.push({ id: uid(), ...data }); });
+    const k = sheet.key || 'blocks';
+    setCfg((c) => { c[k] = c[k] || []; if (id) Object.assign(c[k].find((b) => b.id === id), data); else c[k].push({ id: uid(), ...data }); });
     closeSheet();
   },
-  'blk-del': () => { const id = sheet.id; setCfg((c) => { c.blocks = c.blocks.filter((b) => b.id !== id); }); closeSheet(); },
+  'blk-del': () => { const id = sheet.id, k = sheet.key || 'blocks'; setCfg((c) => { c[k] = c[k].filter((b) => b.id !== id); }); closeSheet(); },
+  'plan-mode': (el) => setCfg((c) => { c.planMode = el.dataset.v; }),
+  'vac-reset': () => askConfirm('Remettre le planning des vacances par défaut ?', 'Remettre', () => setCfg((c) => { c.vacBlocks = DEFAULT_VAC_BLOCKS(c.blocks); })),
   'blk-toggle': (el) => {
     const { id, date } = el.dataset, m = iso(mondayOf(parseIso(date))), ex = blockSession(id, date);
     if (ex) removeSession(m, (s) => s.id === ex.id);
-    else { const b = cfg().blocks.find((x) => x.id === id); if (b) addSession({ activityId: b.activityId, date, minutes: blockMin(b), blockId: b.id }); }
+    else { const b = findBlock(id); if (b) addSession({ activityId: b.activityId, date, minutes: blockMin(b), blockId: b.id }); }
   },
 
   'timer-start': () => { const a = $('#timer-act').value; setCfg((c) => { c.timer = { activityId: a, start: Date.now(), mode: 'free', device: DEVICE }; }); },
@@ -1661,7 +2125,7 @@ const A = {
   'bw-add': () => { const kg = Number(String($('#bw-kg').value).replace(',', '.')), d = $('#bw-date').value; if (!(kg > 20 && kg < 300) || !d) { toast('Indique un poids valide en kg.'); return; } put('body', d, { kg: Math.round(kg * 10) / 10, updatedAt: Date.now() }); toast(`${num(kg, 1)} kg enregistrés.`); },
   'bw-del': (el) => askConfirm('Supprimer cette pesée ?', 'Supprimer', () => del('body', el.dataset.d)),
   'calc-stop': (el) => { $('#calc-stop').value = el.dataset.v; onCalcInput(); },
-  'acc-add': () => setCfg((c) => { (c.accounts = c.accounts || DEFAULT_ACCOUNTS()).push({ id: uid(), name: 'Nouveau compte', balance: null, riskMode: 'usd', risk: 100 }); }),
+  'acc-add': () => setCfg((c) => { (c.accounts = c.accounts || DEFAULT_ACCOUNTS()).push({ id: uid(), name: 'Nouveau compte', balance: 25000, riskMode: 'usd', risk: 100, ...ACC_DEFAULTS() }); }),
   'acc-del': (el) => askConfirm('Supprimer ce compte ? Ses trades restent enregistrés.', 'Supprimer', () => setCfg((c) => { c.accounts = c.accounts.filter((a) => a.id !== el.dataset.id); })),
   'tf-new-day': () => { const d = sheet.d; openTrade(null); sheet.t.date = d; renderTrade(); },
   'tf-mistake': (el) => { readTrade(); const m = sheet.t.mistakes, v = el.dataset.v; sheet.t.mistakes = m.includes(v) ? m.filter((x) => x !== v) : [...m, v]; renderTrade(); },
@@ -1680,15 +2144,23 @@ const A = {
   'setup-del': (el) => askConfirm('Supprimer ce setup ? Les trades associés passent en « Sans setup ».', 'Supprimer', () => setCfg((c) => { c.setups = c.setups.filter((x) => x.id !== el.dataset.id); })),
   'mistake-add': () => { const v = $('#mistake-new').value.trim(); if (v) setCfg((c) => { (c.mistakes = c.mistakes || []).push({ id: uid(), name: v }); }); },
   'mistake-del': (el) => askConfirm('Supprimer cette erreur de la liste ?', 'Supprimer', () => setCfg((c) => { c.mistakes = c.mistakes.filter((x) => x.id !== el.dataset.id); })),
+  'acc-funded': (el) => setCfg((c) => { const a = c.accounts.find((x) => x.id === el.dataset.id); if (a) { a.phase = 'funded'; a.fundedAt = iso(new Date()); } }),
+  'po-add': (el) => {
+    const id = el.dataset.id, amt = Math.abs(Number($('#po-amt-' + id).value) || 0), date = $('#po-date-' + id).value || iso(new Date());
+    if (!amt) { toast('Indique le montant du retrait.'); return; }
+    setCfg((c) => { const a = c.accounts.find((x) => x.id === id); if (!a) return; (a.payouts = a.payouts || []).push({ id: uid(), date, amount: amt }); if (a.balance != null && a.balance !== '') a.balance = round2(Number(a.balance) - amt); });
+    toast('Retrait ajouté.');
+  },
+  'po-del': (el) => askConfirm('Supprimer ce retrait ? (le solde est remis comme avant)', 'Supprimer', () => setCfg((c) => { const a = c.accounts.find((x) => x.id === el.dataset.id); if (!a) return; const po = (a.payouts || []).find((x) => x.id === el.dataset.po); if (!po) return; a.payouts = a.payouts.filter((x) => x !== po); if (a.balance != null && a.balance !== '') a.balance = round2(Number(a.balance) + Number(po.amount)); })),
   'tf-open': (el) => openTrade(el.dataset.id),
   'tf-set': (el) => {
     readTrade(); const t = sheet.t, k = el.dataset.k, v = el.dataset.v;
     t[k] = t[k] === v && k === 'emotion' ? '' : v;
     if (k === 'result') {
-      const r = Number(t.rr);
-      if (v === 'Perte' && (t.rr === '' || r > 0)) t.rr = t.rr === '' ? -1 : -Math.abs(r);
-      if (v === 'BE') t.rr = 0;
-      if (v === 'Gain' && t.rr !== '' && r <= 0) t.rr = '';
+      const r = Math.abs(Number(t.rr) || 0);
+      if (v === 'Perte' && (t.rr === '' || r === 0)) { t.rr = 1; sheet.autoRR = true; }
+      else if (v === 'BE') t.rr = 0;
+      else if (v === 'Gain' && (sheet.autoRR || r === 0)) { t.rr = ''; sheet.autoRR = false; }
     }
     renderTrade();
   },
@@ -1696,10 +2168,9 @@ const A = {
     readTrade(); const t = sheet.t;
     const miss = [!t.order && 'l’ordre', !t.trend && 'la tendance', !t.result && 'le résultat', (t.rr === '' && t.result !== 'BE') && 'le RR'].filter(Boolean);
     if (miss.length) { sheet.err = 'Il manque ' + miss.join(', ') + '.'; renderTrade(); return; }
-    let r = Number(t.rr) || 0;
-    if (t.result === 'Perte') r = -Math.abs(r);
-    if (t.result === 'Gain') r = Math.abs(r);
-    t.rr = r; sheet.err = ''; sheet.step = 2; renderTrade();
+    const m = Math.abs(Number(t.rr) || 0);
+    t.rr = t.result === 'Perte' ? -m : t.result === 'BE' ? 0 : m;
+    t.pnl = signFor(t.pnl, t.result); sheet.err = ''; sheet.step = 2; renderTrade();
   },
   'tf-back': () => { readTrade(); sheet.step = 1; renderTrade(); },
   'tf-ans': (el) => { readTrade(); sheet.t.answers[el.dataset.q] = el.dataset.v === '1'; renderTrade(); },
@@ -1711,11 +2182,22 @@ const A = {
     const doc = { date: t.date, time: t.time, asset: assetOf(t), photos: t.photos || [], source: t.source || 'reel', order: t.order, trend: t.trend, result: t.result, rr: Number(t.rr) || 0,
       contracts: Number(t.contracts) || null, points: t.points === '' ? null : Number(t.points), answers, planScore: qs.length ? qs.filter((q) => answers[q.id]).length / qs.length : null,
       emotion: t.emotion || '', note: (t.note || '').trim(), setup: t.setup || '', mistakes: t.mistakes || [], updatedAt: Date.now() };
-    doc.pnl = t.pnl !== '' && t.pnl != null && !isNaN(Number(t.pnl)) ? Number(t.pnl) : pnlOf({ ...doc, pnl: null });
+    const sp = signFor(t.pnl, t.result);
+    doc.pnl = sp !== '' ? sp : pnlOf({ ...doc, pnl: null });
     doc.account = t.account || ((cfg().accounts || [])[0] || {}).id || '';
     if ((cfg().accounts || []).length > 1 && cfg().lastAccount !== doc.account) setCfg((c) => { c.lastAccount = doc.account; });
-    const id = sheet.id || sheet.tradeId || uid();
+    const id = sheet.id || sheet.tradeId || uid(), isNew = !sheet.id && !S.trades[id];
     put('trades', id, doc);
+    sheet.balNote = '';
+    if (isNew && doc.source !== 'backtest' && doc.pnl != null) {
+      const acc = (cfg().accounts || []).find((a) => a.id === doc.account);
+      if (acc && acc.balance != null && acc.balance !== '') {
+        const nb = round2(Number(acc.balance) + Number(doc.pnl));
+        setCfg((c) => { const a = c.accounts.find((x) => x.id === acc.id); if (a) a.balance = nb; });
+        const pr = accProgress({ ...acc, balance: nb });
+        sheet.balNote = `Solde de « ${esc(acc.name)} » mis à jour : <b>${fmtMoney(nb)}</b>. ` + (acc.phase === 'funded' ? '' : pr.reached ? 'Objectif de 26 250 $ atteint : tu peux passer ce compte en funded (Trading → Calcul).' : `Encore ${fmtMoney(pr.left)} avant le funded.`);
+      }
+    }
     if ((sheet.removed || []).length && sb) sb.storage.from(PHOTO_BUCKET).remove(sheet.removed);
     if (cfg().lastAsset !== doc.asset) setCfg((c) => { c.lastAsset = doc.asset; });
     sheet.id = id; sheet.saved = true; sheet.t = { ...doc }; sheet.step = 3; sheet.err = ''; renderTrade();
@@ -1798,8 +2280,19 @@ const A = {
   'q-add': () => { const t = $('#new-q').value.trim(); if (t) setCfg((c) => { c.questions.push({ id: 'q' + uid(), text: t }); }); },
   'q-del': (el) => askConfirm('Supprimer cette question ? Les réponses déjà données restent dans tes anciens trades.', 'Supprimer', () => setCfg((c) => { c.questions = c.questions.filter((q) => q.id !== el.dataset.id); })),
   'act-add': () => setCfg((c) => { c.activities.push({ id: uid(), name: 'Nouvelle activité', color: '#7c5cd6', target: 0 }); }),
-  'act-del': (el) => askConfirm(`Supprimer « ${act(el.dataset.id).name} » et ses créneaux ?`, 'Supprimer', () => setCfg((c) => { c.activities = c.activities.filter((a) => a.id !== el.dataset.id); c.blocks = c.blocks.filter((b) => b.activityId !== el.dataset.id); })),
+  'act-del': (el) => askConfirm(`Supprimer « ${act(el.dataset.id).name} » et ses créneaux ?`, 'Supprimer', () => setCfg((c) => { c.activities = c.activities.filter((a) => a.id !== el.dataset.id); c.blocks = c.blocks.filter((b) => b.activityId !== el.dataset.id); c.vacBlocks = (c.vacBlocks || []).filter((b) => b.activityId !== el.dataset.id); })),
   'ics-import': () => $('#file-ics').click(),
+  'news-refresh': () => loadNews(true),
+  'news-tag': (el) => { newsTag = el.dataset.v; render(); },
+  'gcal-save': async () => {
+    const v = ($('#gcal-url') || {}).value || '';
+    if (!/^https:\/\/calendar\.google\.com\/calendar\/ical\/.+\.ics$/.test(v.trim())) { toast('Colle l’« Adresse secrète au format iCal » : elle commence par https://calendar.google.com/calendar/ical/ et finit par .ics'); return; }
+    const { error } = await sb.rpc('gcal_set', { p_url: v.trim() });
+    if (error) { toast(error.message); return; }
+    gcal.url = v.trim(); gcal.at = null; gcal.err = ''; render(); toast('Google Agenda relié : lecture en cours…');
+    setTimeout(loadGcal, 6000); setTimeout(loadGcal, 15000);
+  },
+  'gcal-off': async () => { await sb.rpc('gcal_set', { p_url: '' }); gcal.url = ''; gcal.events = []; render(); toast('Google Agenda retiré de l’appli.'); },
   'edt-refresh': () => refreshEdt(),
   'reset-week': () => askConfirm('Supprimer tous les créneaux de ta semaine type ?', 'Vider', () => setCfg((c) => { c.blocks = []; })),
   export: () => {
@@ -1823,7 +2316,7 @@ function applyTheme(v) {
    ========================================================= */
 document.addEventListener('click', (e) => {
   const nav = e.target.closest('#nav [data-tab]');
-  if (nav) { tab = nav.dataset.tab; lsSet('tab', tab); render(); scrollTo(0, 0); return; }
+  if (nav) { tab = nav.dataset.tab; lsSet('tab', tab); render(); animateView(); scrollTo(0, 0); return; }
   if (e.target.id === 'sheet-wrap') { closeSheet(); return; }
   const el = e.target.closest('[data-a]');
   if (el && A[el.dataset.a]) { e.preventDefault(); A[el.dataset.a](el, e); }
@@ -1856,6 +2349,7 @@ document.addEventListener('change', (e) => {
     const v = ['repMin', 'repMax'].includes(d.exf) ? Math.max(1, Number(el.value) || 1) : el.value.trim();
     if (v !== '') setCfg((c) => { const x = c.exercises.find((y) => y.id === d.id); if (x) x[d.exf] = v; });
   }
+  else if (d.exnote) { const v = el.value.trim(); setCfg((c) => { const x = c.exercises.find((y) => y.id === d.exnote); if (x) x.note = v; }); }
   else if (d.setupName) { const v = el.value.trim(); if (v) setCfg((c) => { const x = c.setups.find((y) => y.id === d.setupName); if (x) x.name = v; }); }
   else if (d.setupRules) { setCfg((c) => { const x = c.setups.find((y) => y.id === d.setupRules); if (x) x.rules = el.value; }); }
   else if (d.mistakeName) { const v = el.value.trim(); if (v) setCfg((c) => { const x = c.mistakes.find((y) => y.id === d.mistakeName); if (x) x.name = v; }); }
@@ -1872,9 +2366,10 @@ document.addEventListener('change', (e) => {
   else if (el.id === 'bw-goal') { const v = Number(el.value) || null; setCfg((c) => { c.bodyGoal = v; }); }
   else if (el.id === 'calc-account') { calcState.account = el.value; delete calcState.risk; lsSet('calc', JSON.stringify(calcState)); render(); }
   else if (d.acc) {
-    const v = ['balance', 'risk'].includes(d.f) ? (el.value === '' ? null : Math.max(0, Number(el.value) || 0)) : el.value;
+    const v = ['balance', 'risk', 'size', 'target'].includes(d.f) ? (el.value === '' ? null : Math.max(0, Number(el.value) || 0)) : el.value;
     if (d.f === 'risk' || d.f === 'riskMode' || d.f === 'balance') delete calcState.risk;
-    setCfg((c) => { const a = (c.accounts || []).find((x) => x.id === d.acc); if (a) a[d.f] = v; });
+    setCfg((c) => { const a = (c.accounts || []).find((x) => x.id === d.acc); if (!a) return; a[d.f] = v; if (d.f === 'phase' && v === 'funded' && !a.fundedAt) a.fundedAt = iso(new Date()); });
+    if (d.f === 'phase' || d.f === 'size' || d.f === 'target' || d.f === 'balance') { el.blur(); render(); }
   }
   else if (el.id === 'tf-photo-input' && el.files.length) { uploadPhotos([...el.files]); }
   else if (el.id === 'prog-ex') { progEx = el.value; render(); }
@@ -1885,7 +2380,7 @@ document.addEventListener('change', (e) => {
         const data = JSON.parse(txt); if (!data.config) throw new Error('format');
         let n = 0;
         COLLS.forEach((c) => Object.entries(data[c] || {}).forEach(([id, v]) => { if (c === 'edt' && edtAuto[id]) return; put(c, id, v); n++; }));
-        if (S.config.main && (S.config.main.version || 0) < 6) put('config', 'main', upgradeConfig(S.config.main));
+        if (S.config.main && (S.config.main.version || 0) < 8) put('config', 'main', upgradeConfig(S.config.main));
         toast(`Sauvegarde restaurée (${n} éléments).`);
       } catch (err) { toast('Ce fichier n’est pas une sauvegarde valide.'); }
       el.value = '';
