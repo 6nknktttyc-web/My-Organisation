@@ -43,6 +43,26 @@ if (!DEVICE) { DEVICE = uid(); lsSet('device', DEVICE); }
 /* =========================================================
    Configuration par défaut
    ========================================================= */
+/* Qualité du setup : chaque confluence cochée rapporte des points ; la note sur 10 donne le grade A+ / A / B / C. */
+const DEFAULT_CONFLUENCES = () => [
+  { id: 'c-liq', name: 'Prise de liquidité nette (plus haut / plus bas, equal highs…)', pts: 3 },
+  { id: 'c-mss', name: 'Cassure de structure après la prise (BOS / CHoCH)', pts: 2 },
+  { id: 'c-poi', name: 'Entrée sur une zone (FVG, order block)', pts: 2 },
+  { id: 'c-trend', name: 'Dans le sens de la tendance de fond', pts: 2 },
+  { id: 'c-kz', name: 'Pendant tes horaires (ouverture Londres ou US)', pts: 1 },
+  { id: 'c-htf', name: 'Sur un niveau important du daily ou du weekly', pts: 1 },
+  { id: 'c-news', name: 'Aucune annonce forte dans les 20 minutes', pts: 1 },
+];
+const GRADES = [['A+', 9], ['A', 7], ['B', 5], ['C', 0]];
+const GRADE_CLS = { 'A+': 'pos', A: 'pos', B: 'warn', C: 'neg' };
+const confList = () => cfg().confluences || DEFAULT_CONFLUENCES();
+function gradeOf(t) {
+  if (!t || !Array.isArray(t.conf)) return null;
+  const L = confList(), max = sum(L.map((c) => Number(c.pts) || 0)); if (!max) return null;
+  const note = Math.round((sum(L.filter((c) => t.conf.includes(c.id)).map((c) => Number(c.pts) || 0)) / max) * 10);
+  return { note, g: GRADES.find(([, m]) => note >= m)[0] };
+}
+const gradeChip = (t) => { const g = gradeOf(t); return g ? `<span class="chip ${GRADE_CLS[g.g]}" title="Note du setup : ${g.note}/10">${g.g}</span>` : ''; };
 const TRENDS = [['contre', 'Contre-tendance'], ['neutre', 'Tendance neutre'], ['normale', 'Tendance normale'], ['convergente', 'Tendance + convergente']];
 const TREND_L = Object.fromEntries(TRENDS);
 const EMOTIONS = ['Calme', 'Confiant', 'Impatient', 'Stressé', 'FOMO', 'Frustré'];
@@ -976,7 +996,7 @@ function vTrading() {
 }
 function tradeRow(t) {
   const sc = t.planScore;
-  return `<button class="trow" data-a="tf-open" data-id="${t.id}"><span class="mono small muted">${t.time}</span><span class="chip mono">${assetOf(t)}</span><span class="chip">${t.order === 'Long' ? '↑ Long' : '↓ Short'}</span>${(t.photos || []).length ? `<span class="chip" title="Photos">${t.photos.length} photo${t.photos.length > 1 ? 's' : ''}</span>` : ''}${t.source === 'backtest' ? '<span class="chip warn">Backtest</span>' : ''}
+  return `<button class="trow" data-a="tf-open" data-id="${t.id}"><span class="mono small muted">${t.time}</span><span class="chip mono">${assetOf(t)}</span><span class="chip">${t.order === 'Long' ? '↑ Long' : '↓ Short'}</span>${gradeChip(t)}${(t.photos || []).length ? `<span class="chip" title="Photos">${t.photos.length} photo${t.photos.length > 1 ? 's' : ''}</span>` : ''}${t.source === 'backtest' ? '<span class="chip warn">Backtest</span>' : ''}
     <span class="grow">${t.setup && setupName(t.setup) ? `<b>${esc(setupName(t.setup))}</b> · ` : ''}${esc(TREND_L[t.trend] || '–')}${t.emotion ? `<span class="muted small"> · ${esc(t.emotion)}</span>` : ''}${(t.mistakes || []).length ? `<span class="small neg-t"> · ${t.mistakes.length} erreur${t.mistakes.length > 1 ? 's' : ''}</span>` : ''}</span>
     ${sc == null ? '' : `<span class="chip ${sc === 1 ? 'pos' : sc >= 0.7 ? 'warn' : 'neg'}">plan ${pct(sc)}</span>`}<span class="r ${rCls(t.rr)}">${fmtR(t.rr)}${pnlOf(t) != null ? `<span class="small muted" style="display:block;font-weight:400">${fmtUSD(pnlOf(t))}</span>` : ''}</span></button>`;
 }
@@ -1018,6 +1038,8 @@ function insights(list) {
   if (ok.length >= 2 && ko.length >= 2) { const a = tstats(ok), b = tstats(ko); out.push([a.exp >= b.exp ? 'pos' : 'neg', 'Discipline', `Plan suivi à 100 % : <b>${fmtR(a.exp)}</b> par trade. Avec au moins un écart : <b>${fmtR(b.exp)}</b> par trade (${ko.length} trades).`]); }
   const qs = cfg().questions.map((q) => [q, list.filter((t) => t.answers && t.answers[q.id] === false).length]).sort((a, b) => b[1] - a[1]);
   if (qs.length && qs[0][1] > 0) out.push(['neg', 'Règle', `La règle que tu enfreins le plus : « ${esc(qs[0][0].text)} » (${qs[0][1]} fois).`]);
+  const ga = list.filter((t) => gradeOf(t) && ['A+', 'A'].includes(gradeOf(t).g)), gb = list.filter((t) => gradeOf(t) && ['B', 'C'].includes(gradeOf(t).g));
+  if (ga.length >= 2 && gb.length >= 2) { const a = tstats(ga), b = tstats(gb); out.push([a.exp >= b.exp ? 'pos' : 'neg', 'Note', a.exp >= b.exp ? `Tes setups <b>A / A+</b> rapportent ${fmtR(a.exp)} par trade, contre ${fmtR(b.exp)} pour les <b>B / C</b>. ${b.exp < 0 ? 'Ne prends plus que les A et A+.' : 'Privilégie les A et A+.'}` : `Surprise : tes <b>B / C</b> (${fmtR(b.exp)}/trade) font mieux que tes <b>A / A+</b> (${fmtR(a.exp)}/trade). Revois les points de tes confluences dans « Setup ».`]); }
   const st = tstats(list); if (st.worstL >= 3) out.push(['info', 'Séries', `Ta pire série : ${st.worstL} pertes d’affilée. Une règle « stop après 2 pertes » limiterait ce risque.`]);
   return out.map(([c, tag, txt]) => `<div class="insight"><span class="ins-tag ${c}">${tag}</span><span>${txt}</span></div>`).join('') || '<p class="empty">Pas encore assez de trades par catégorie.</p>';
 }
@@ -1037,7 +1059,7 @@ function vStats() {
   const pts = [{ v: 0, tip: 'Départ' }]; let cum = 0;
   list.forEach((t, i) => { cum += Number(t.rr) || 0; pts.push({ v: cum, label: t.date, tip: `Trade n° ${i + 1} · ${fmtD(parseIso(t.date), { day: 'numeric', month: 'short', year: '2-digit' })} ${t.time}<br>${esc(TREND_L[t.trend] || '')} · ${fmtR(t.rr)}<br><b>Cumul ${fmtR(cum)}</b>` }); });
   return `<div class="row" style="margin-bottom:12px;justify-content:space-between">
-    <div class="chips">${pChip('all', 'Tout')}${pChip('90', '3 mois')}${pChip('30', '30 jours')}${pChip('month', 'Ce mois-ci')}</div>
+    <div class="chips">${pChip('all', 'Tout')}${pChip('90', '3 mois')}${pChip('30', '30 jours')}${pChip('month', 'Ce mois-ci')}<button class="chip accent" data-a="recap">Carte récap</button></div>
     <div class="row"><select id="f-trend" style="width:auto"><option value="">Toutes tendances</option>${TRENDS.map(([v, l]) => `<option value="${v}" ${fTrend === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <select id="f-order" style="width:auto"><option value="">Long + Short</option><option value="Long" ${fOrder === 'Long' ? 'selected' : ''}>Long</option><option value="Short" ${fOrder === 'Short' ? 'selected' : ''}>Short</option></select>
     <select id="f-source" style="width:auto"><option value="">Réel + backtest</option><option value="reel" ${fSource === 'reel' ? 'selected' : ''}>Réel</option><option value="backtest" ${fSource === 'backtest' ? 'selected' : ''}>Backtest</option></select>
@@ -1054,7 +1076,10 @@ function vStats() {
       <div class="kpi"><div class="k">Plan suivi</div><div class="v">${pct(st.plan)}</div><div class="d">${pct(st.planFull)} des trades à 100 %</div></div></div>
     <section class="panel"><div class="panel-h"><h2>Courbe des résultats (R cumulés)</h2><span class="small muted">Survole ou touche la courbe</span></div>${lineChart('eq', pts, { fmt: fmtR, zero: true })}</section>
     <section class="panel"><h2 style="margin-bottom:4px">Ce que disent tes trades</h2>${insights(list)}</section>
+    <div class="grid">${hourChart(list)}${mistakeCost(list)}</div>
+    ${slBe(list)}
     <div class="grid">
+      ${breakdown('Par note du setup', groupBy(list, (t) => (gradeOf(t) || {}).g, GRADES.map((x) => x[0])))}
       ${breakdown('Par tendance', groupBy(list, (t) => TREND_L[t.trend], TRENDS.map((x) => x[1])))}
       ${(cfg().setups || []).length > 1 ? breakdown('Par setup', groupBy(list, (t) => setupName(t.setup) || 'Sans setup', [...(cfg().setups || []).map((x) => x.name), 'Sans setup'])) : ''}
       ${(cfg().accounts || []).length > 1 ? breakdown('Par compte', groupBy(list, (t) => accountName(t.account) || 'Sans compte', cfg().accounts.map((x) => x.name))) : ''}
@@ -1070,6 +1095,108 @@ function vStats() {
     </div>
     <section class="panel"><h2 style="margin-bottom:4px">Chaque règle de ton plan</h2><p class="small muted" style="margin-top:0">Ce que rapporte un trade quand tu respectes la règle, et ce qu’il coûte quand tu ne la respectes pas.</p>
       <div class="tbl-wrap"><table><tr><th>Question</th><th class="n">Respectée</th><th class="n">R/trade si oui</th><th class="n">R/trade si non</th><th class="n">Écarts</th></tr>${qRows}</table></div></section></div>`}`;
+}
+
+/* Winrate et résultat selon l'heure d'entrée (tranches d'une heure). */
+function hourChart(list) {
+  const g = groupBy([...list].filter((t) => t.time).sort((a, b) => a.time.localeCompare(b.time)), (t) => t.time.slice(0, 2) + 'h');
+  if (g.length < 2) return '';
+  return `<section class="panel"><div class="panel-h"><h2>Winrate par heure</h2><span class="small muted">heure d’entrée</span></div><div class="hbars">
+    ${g.map(([h, l]) => { const st = tstats(l), w = st.winrate == null ? 0 : st.winrate * 100;
+      return `<div class="hbar"><span class="mono small">${h}</span><span class="hbar-t"><span class="${w >= 50 ? 'p' : 'q'}" style="width:${w}%"></span></span><span class="mono small">${st.winrate == null ? '–' : pct(st.winrate)}</span><span class="mono small ${rCls(st.total)}">${fmtR(st.total)}</span><span class="small muted">${st.n} tr.</span></div>`; }).join('')}
+  </div><p class="small muted" style="margin:8px 0 0">Barre verte : plus d’un trade sur deux gagnant (hors break-even).</p></section>`;
+}
+/* Coût d'une erreur = (R/trade des trades sans erreur − R/trade des trades avec cette erreur) × nombre de fois. */
+function mistakeCost(list) {
+  const clean = list.filter((t) => !(t.mistakes || []).length), base = clean.length ? tstats(clean).exp : 0;
+  const rows = (cfg().mistakes || []).map((m) => { const l = list.filter((t) => (t.mistakes || []).includes(m.id)); if (!l.length) return null; const st = tstats(l); return { m, n: l.length, exp: st.exp, cost: (base - st.exp) * l.length }; })
+    .filter(Boolean).sort((a, b) => b.cost - a.cost);
+  if (!rows.length) return '';
+  const tot = sum(rows.map((r) => Math.max(0, r.cost)));
+  return `<section class="panel"><div class="panel-h"><h2>Ce que te coûtent tes erreurs</h2><span class="small muted">en R</span></div>
+    <div class="tbl-wrap"><table><tr><th>Erreur</th><th class="n">Fois</th><th class="n">R/trade</th><th class="n">Coût</th></tr>
+    ${rows.map((r) => `<tr><td class="wrap">${esc(r.m.name)}</td><td class="n">${r.n}</td><td class="n ${rCls(r.exp)}">${fmtR(r.exp)}</td><td class="n ${r.cost > 0 ? 'neg-t' : 'pos-t'}">${r.cost > 0 ? fmtR(-r.cost) : '0 R'}</td></tr>`).join('')}</table></div>
+    <p class="small muted" style="margin:8px 0 0">${tot > 0 ? `Sans ces erreurs, tu aurais environ <b>${fmtR(tot)}</b> de plus. ` : ''}Comparé à tes trades sans erreur (${clean.length ? fmtR(base) : '–'} par trade).</p></section>`;
+}
+/* Stop et break-even : les trades sortis à BE ou au stop qui seraient allés à l'objectif. */
+function slBe(list) {
+  const avgW = tstats(list.filter((t) => t.result === 'Gain')).avgWin || 2, tg = (t) => Number(t.target) || avgW;
+  const be = list.filter((t) => t.result === 'BE'), loss = list.filter((t) => t.result === 'Perte');
+  const beK = be.filter((t) => t.after), beTp = beK.filter((t) => t.after === 'oui'), lK = loss.filter((t) => t.after), lTp = lK.filter((t) => t.after === 'oui');
+  const beLeft = sum(beTp.map(tg)), slLeft = sum(lTp.map((t) => tg(t) - (Number(t.rr) || -1)));
+  const verdict = (n, k, rate, good, bad) => (k < 3 ? `<p class="small muted">Pas encore assez de trades renseignés (${k}/3) : à chaque ${n}, indique si le prix a atteint ton objectif après ta sortie.</p>` : rate >= 0.5 ? `<div class="bad-box">${bad}</div>` : `<div class="ok-box">${good}</div>`);
+  return `<section class="panel"><h2 style="margin-bottom:8px">Stop et break-even</h2><div class="grid">
+    <div><div class="kpis" style="grid-template-columns:repeat(2,1fr)"><div class="kpi"><div class="k">Sorties à BE</div><div class="v">${be.length}</div><div class="d">${beK.length} renseignée${beK.length > 1 ? 's' : ''}</div></div>
+      <div class="kpi"><div class="k">BE puis objectif</div><div class="v ${beTp.length ? 'neg-t' : ''}">${beK.length ? pct(beTp.length / beK.length) : '–'}</div><div class="d">${beTp.length ? fmtR(beLeft) + ' laissés' : 'rien de laissé'}</div></div></div>
+      ${verdict('sortie à BE', beK.length, beK.length ? beTp.length / beK.length : 0, `Ton break-even te protège : seulement ${pct(beTp.length / (beK.length || 1))} de tes BE seraient allés à l’objectif.`, `<b>Tu passes à BE trop tôt.</b> ${beTp.length} BE sur ${beK.length} seraient allés à l’objectif : ${fmtR(beLeft)} laissés. Attends 1 R de gain latent ou une nouvelle structure avant de remonter ton stop.`)}</div>
+    <div><div class="kpis" style="grid-template-columns:repeat(2,1fr)"><div class="kpi"><div class="k">Pertes</div><div class="v">${loss.length}</div><div class="d">${lK.length} renseignée${lK.length > 1 ? 's' : ''}</div></div>
+      <div class="kpi"><div class="k">Stop puis objectif</div><div class="v ${lTp.length ? 'neg-t' : ''}">${lK.length ? pct(lTp.length / lK.length) : '–'}</div><div class="d">${lTp.length ? fmtR(slLeft) + ' d’écart' : 'stop bien placé'}</div></div></div>
+      ${verdict('perte', lK.length, lK.length ? (lTp.length / lK.length) * 1.25 : 0, `Ton stop est bien placé : ${pct(lTp.length / (lK.length || 1))} seulement de tes pertes seraient reparties vers l’objectif.`, `<b>Ton stop est souvent trop serré.</b> ${lTp.length} pertes sur ${lK.length} sont allées à l’objectif juste après (${fmtR(slLeft)} d’écart). Place ton stop derrière la mèche de la prise de liquidité, avec quelques points de marge, et réduis la taille pour garder le même risque.`)}</div>
+  </div></section>`;
+}
+
+/* ---------- Carte récap à partager (image PNG dessinée sur un canvas) ---------- */
+const recap = { per: 'week', hide: false };
+function recapData() {
+  const now = new Date(), mon = mondayOf(now);
+  const r = { week: [mon, addDays(mon, 6), 'Semaine du ' + fmtD(mon, { day: 'numeric', month: 'long' })],
+    lastweek: [addDays(mon, -7), addDays(mon, -1), 'Semaine du ' + fmtD(addDays(mon, -7), { day: 'numeric', month: 'long' })],
+    month: [new Date(now.getFullYear(), now.getMonth(), 1), new Date(now.getFullYear(), now.getMonth() + 1, 0), cap(MONTHS[now.getMonth()]) + ' ' + now.getFullYear()],
+    lastmonth: [new Date(now.getFullYear(), now.getMonth() - 1, 1), new Date(now.getFullYear(), now.getMonth(), 0), cap(MONTHS[(now.getMonth() + 11) % 12]) + ' ' + (now.getMonth() ? now.getFullYear() : now.getFullYear() - 1)] }[recap.per];
+  const a = iso(r[0]), b = iso(r[1]), list = tradesSorted().filter((t) => t.source !== 'backtest' && t.date >= a && t.date <= b);
+  const usd = list.map(pnlOf).filter((v) => v != null);
+  return { title: r[2], list, st: tstats(list), usd: usd.length ? sum(usd) : null, best: list.reduce((m, t) => (m && (Number(m.rr) || 0) >= (Number(t.rr) || 0) ? m : t), null), days: new Set(list.map((t) => t.date)).size,
+    aplus: list.filter((t) => gradeOf(t) && ['A+', 'A'].includes(gradeOf(t).g)).length, graded: list.filter((t) => gradeOf(t)).length };
+}
+function drawRecap() {
+  const d = recapData(), st = d.st, W = 1080, H = 1350, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const x = cv.getContext('2d'), F = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Arial, sans-serif';
+  const up = st.total >= 0, accent = up ? '#30d158' : '#ff453a';
+  const bg = x.createLinearGradient(0, 0, W, H); bg.addColorStop(0, '#0b1020'); bg.addColorStop(1, up ? '#0f2a1d' : '#2a1012');
+  x.fillStyle = bg; x.fillRect(0, 0, W, H);
+  const glow = x.createRadialGradient(W * 0.85, 120, 10, W * 0.85, 120, 520); glow.addColorStop(0, up ? 'rgba(48,209,88,.28)' : 'rgba(255,69,58,.28)'); glow.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = glow; x.fillRect(0, 0, W, H);
+  const rr = (X, Y, w, h, r) => { x.beginPath(); x.moveTo(X + r, Y); x.arcTo(X + w, Y, X + w, Y + h, r); x.arcTo(X + w, Y + h, X, Y + h, r); x.arcTo(X, Y + h, X, Y, r); x.arcTo(X, Y, X + w, Y, r); x.closePath(); };
+  const txt = (s, X, Y, size, color, weight = 600, align = 'left') => { x.font = `${weight} ${size}px ${F}`; x.fillStyle = color; x.textAlign = align; x.fillText(s, X, Y); };
+  txt('MON TRADING', 80, 130, 30, 'rgba(255,255,255,.55)', 700);
+  txt(d.title, 80, 190, 54, '#fff', 800);
+  txt(st.n ? `${st.n} trade${st.n > 1 ? 's' : ''} · ${d.days} jour${d.days > 1 ? 's' : ''} de trading` : 'Aucun trade réel sur cette période', 80, 240, 30, 'rgba(255,255,255,.6)', 500);
+  txt(fmtR(st.total), 80, 430, 168, accent, 800);
+  if (!recap.hide && d.usd != null) txt(fmtUSD(d.usd), 84, 500, 52, 'rgba(255,255,255,.85)', 700);
+  const tiles = [['Winrate', st.winrate == null ? '–' : pct(st.winrate)], ['Profit factor', st.pf == null ? '–' : st.pf === Infinity ? '∞' : num(st.pf)], ['R / trade', st.exp == null ? '–' : fmtR(st.exp)],
+    ['Meilleur trade', d.best ? fmtR(d.best.rr) : '–'], ['Plan suivi', st.plan == null ? '–' : pct(st.plan)], ['Setups A / A+', d.graded ? `${d.aplus}/${d.graded}` : '–']];
+  tiles.forEach(([k, v], i) => { const X = 80 + (i % 3) * 315, Y = 560 + Math.floor(i / 3) * 190;
+    rr(X, Y, 290, 165, 28); x.fillStyle = 'rgba(255,255,255,.07)'; x.fill(); x.strokeStyle = 'rgba(255,255,255,.12)'; x.lineWidth = 2; x.stroke();
+    txt(k, X + 28, Y + 52, 28, 'rgba(255,255,255,.55)', 600); txt(v, X + 28, Y + 128, 58, '#fff', 800); });
+  // courbe des R cumulés
+  const cy0 = 970, ch = 230, cx0 = 80, cw = W - 160; let c = 0; const pts = [0, ...d.list.map((t) => (c += Number(t.rr) || 0))];
+  rr(cx0, cy0, cw, ch, 28); x.fillStyle = 'rgba(255,255,255,.05)'; x.fill();
+  if (pts.length > 1) {
+    const mn = Math.min(0, ...pts), mx = Math.max(0, ...pts), sp = mx - mn || 1, px = (i) => cx0 + 30 + (i / (pts.length - 1)) * (cw - 60), py = (v) => cy0 + 25 + (1 - (v - mn) / sp) * (ch - 50);
+    x.strokeStyle = 'rgba(255,255,255,.18)'; x.setLineDash([8, 10]); x.lineWidth = 2; x.beginPath(); x.moveTo(cx0 + 30, py(0)); x.lineTo(cx0 + cw - 30, py(0)); x.stroke(); x.setLineDash([]);
+    x.beginPath(); pts.forEach((v, i) => (i ? x.lineTo(px(i), py(v)) : x.moveTo(px(i), py(v)))); x.strokeStyle = accent; x.lineWidth = 7; x.lineJoin = 'round'; x.stroke();
+    x.beginPath(); x.arc(px(pts.length - 1), py(pts[pts.length - 1]), 11, 0, 7); x.fillStyle = accent; x.fill();
+  } else txt('La courbe apparaîtra avec tes trades.', W / 2, cy0 + ch / 2 + 10, 30, 'rgba(255,255,255,.45)', 500, 'center');
+  txt('Mon Organisation · journal de trading', W / 2, H - 70, 26, 'rgba(255,255,255,.4)', 600, 'center');
+  return cv;
+}
+let recapUrl = '';
+function openRecap() {
+  let url = ''; try { url = drawRecap().toDataURL('image/png'); } catch (e) { url = ''; }
+  recapUrl = url; sheet = { kind: 'recap' };
+  const ch = (k, v, l) => `<button class="chip ${recap[k] === v ? 'on' : ''}" data-a="rc-set" data-k="${k}" data-v="${v}">${l}</button>`;
+  openSheet(`<div class="sheet-h"><h3>Carte récap</h3></div>
+    <div class="chips">${ch('per', 'week', 'Cette semaine')}${ch('per', 'lastweek', 'Semaine dernière')}${ch('per', 'month', 'Ce mois')}${ch('per', 'lastmonth', 'Mois dernier')}</div>
+    <div class="chips" style="margin-top:8px"><button class="chip ${recap.hide ? 'on' : ''}" data-a="rc-set" data-k="hide">Cacher les montants en $ (seulement les R)</button></div>
+    ${url ? `<img class="recap-img" src="${url}" alt="Carte récap de ton trading">` : '<p class="err">Ton navigateur ne sait pas dessiner l’image.</p>'}
+    <div class="sheet-actions"><button class="btn" data-a="close">Fermer</button><span class="grow"></span>${url ? `<a class="btn" href="${url}" download="recap-trading.png">Télécharger</a>${navigator.share ? '<button class="btn primary" data-a="rc-share">Partager</button>' : ''}` : ''}</div>`);
+}
+async function shareRecap() {
+  try {
+    const blob = await (await fetch(recapUrl)).blob(), file = new File([blob], 'recap-trading.png', { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: 'Mon trading' });
+    else toast('Partage impossible ici : utilise « Télécharger ».');
+  } catch (e) { if (e && e.name !== 'AbortError') toast('Partage impossible : utilise « Télécharger ».'); }
 }
 
 /* ---------- Coach : analyse poussée des trades ---------- */
@@ -1359,7 +1486,19 @@ function vPlaybook() {
       <p class="small muted">${none.length} trade(s) sans setup.</p>
       <h2 style="margin-top:16px">Mes erreurs suivies</h2><p class="small muted" style="margin-top:2px">À cocher à l’étape 2 d’un trade. Le rapport « Par erreur » montre ce qu’elles te coûtent.</p>
       ${(cfg().mistakes || []).map((m) => `<div class="qrow"><input data-mistake-name="${m.id}" value="${esc(m.name)}" aria-label="Erreur"><button class="icon-btn" data-a="mistake-del" data-id="${m.id}" aria-label="Supprimer">✕</button></div>`).join('')}
-      <div class="qrow"><input id="mistake-new" placeholder="Nouvelle erreur"><button class="icon-btn" data-a="mistake-add" aria-label="Ajouter" style="color:var(--accent)">＋</button></div></section></div>`;
+      <div class="qrow"><input id="mistake-new" placeholder="Nouvelle erreur"><button class="icon-btn" data-a="mistake-add" aria-label="Ajouter" style="color:var(--accent)">＋</button></div></section>
+    ${vConfluences(all)}</div>`;
+}
+
+function vConfluences(all) {
+  const L = confList(), max = sum(L.map((c) => Number(c.pts) || 0)), graded = all.filter((t) => gradeOf(t));
+  const rows = GRADES.map(([g]) => { const st = tstats(graded.filter((t) => gradeOf(t).g === g)); return `<div class="kpi"><div class="k"><span class="chip ${GRADE_CLS[g]}">${g}</span></div><div class="v ${rCls(st.exp)}">${st.n ? fmtR(st.exp) : '–'}</div><div class="d">${st.n} trade${st.n > 1 ? 's' : ''} · ${st.n ? pct(st.winrate) : '–'}</div></div>`; }).join('');
+  return `<section class="panel"><h2>Ma note de setup (A+ / A / B / C)</h2>
+    <p class="small muted" style="margin-top:2px">À l’étape 2 d’un trade, tu coches les confluences présentes. Note sur 10 = points cochés ÷ ${max} × 10. <b>A+</b> dès 9, <b>A</b> dès 7, <b>B</b> dès 5, sinon <b>C</b>.</p>
+    <div class="kpis" style="grid-template-columns:repeat(4,1fr);margin:10px 0">${rows}</div>
+    <p class="small muted" style="margin:0 0 8px">R par trade et winrate selon la note${graded.length ? '' : ' (aucun trade noté pour l’instant)'}.</p>
+    ${L.map((c) => `<div class="qrow"><input data-conf-name="${c.id}" value="${esc(c.name)}" aria-label="Confluence"><input data-conf-pts="${c.id}" type="number" min="0" step="1" value="${Number(c.pts) || 0}" style="width:64px" aria-label="Points"><button class="icon-btn" data-a="conf-del" data-id="${c.id}" aria-label="Retirer">✕</button></div>`).join('')}
+    <div class="qrow"><input id="conf-new" placeholder="Nouvelle confluence"><input id="conf-pts" type="number" min="0" step="1" value="1" style="width:64px" aria-label="Points"><button class="icon-btn" data-a="conf-add" aria-label="Ajouter" style="color:var(--accent)">＋</button></div></section>`;
 }
 
 /* ---------- Calculateur de taille de position ---------- */
@@ -1812,6 +1951,8 @@ function openTrade(id) {
   t.answers = t.answers || {}; t.source = t.source || 'reel'; t.asset = assetOf(t); t.photos = t.photos || [];
   ['rr', 'contracts', 'points', 'pnl'].forEach((k) => { if (t[k] == null) t[k] = ''; });
   t.mistakes = t.mistakes || []; t.setup = t.setup || '';
+  if (!Array.isArray(t.conf)) t.conf = id ? null : [];
+  t.target = t.target == null ? '' : t.target; t.after = t.after || '';
   sheet = { kind: 'trade', step: 1, id: id || null, t, err: '' }; renderTrade();
 }
 function readTrade() {
@@ -1819,6 +1960,7 @@ function readTrade() {
   ['date', 'time', 'rr', 'contracts', 'points'].forEach((k) => { const el = document.getElementById('tf-' + k); if (el) t[k] = el.value; });
   const u = document.getElementById('tf-usd'); if (u) t.pnl = u.value;
   const n = document.getElementById('tf-note'); if (n) t.note = n.value;
+  const tg = document.getElementById('tf-target'); if (tg) t.target = tg.value;
 }
 function pnlText(t) {
   const p = Math.abs(Number(t.points)), c = Number(t.contracts) || 1;
@@ -1857,6 +1999,9 @@ function renderTrade() {
         <label>Points<input id="tf-points" type="number" step="0.25" inputmode="decimal" value="${t.points}" placeholder="facultatif"></label></div>
       <label style="margin-top:10px">P&L en $ (frais compris, facultatif)${signed('tf-usd', t.pnl, 'step="0.01" placeholder="calculé avec les points si vide"')}</label>
       <p class="small muted" style="margin:6px 0 0">Tape les montants sans signe : le « − » est ajouté tout seul quand le résultat est « Perte ».</p>
+      ${t.result === 'Perte' || t.result === 'BE' ? `<div class="after-box"><div class="f2"><label>RR visé (ton objectif)<input id="tf-target" type="number" min="0" step="0.1" inputmode="decimal" value="${esc(String(t.target))}" placeholder="ex : 2"></label><span></span></div>
+        <div class="fl"><span class="lbl">Après ta sortie, le prix a-t-il atteint ton objectif ?</span>${seg('after', [['oui', 'Oui'], ['non', 'Non'], ['', 'Je ne sais pas']])}</div>
+        <p class="small muted" style="margin:4px 0 0">Ça sert au rapport « Stop et break-even » : savoir si ton stop est trop serré ou si tu sors à BE trop tôt.</p></div>` : ''}
       ${(cfg().setups || []).length > 1 ? `<div class="fl"><span class="lbl">Setup (playbook)</span>${seg('setup', [['', 'Aucun'], ...cfg().setups.map((x) => [x.id, esc(x.name)])])}</div>` : ''}
       ${(cfg().accounts || []).length > 1 ? `<div class="fl"><span class="lbl">Compte</span>${seg('account', cfg().accounts.map((x) => [x.id, esc(x.name)]))}</div>` : ''}
       <p class="small muted" id="tf-pnl">${pnlText(t)}</p>
@@ -1867,6 +2012,8 @@ function renderTrade() {
   } else if (step === 2) {
     openSheet(`<div class="sheet-h"><h3>As-tu suivi ton plan ?</h3><span class="chip ${t.result === 'Gain' ? 'pos' : t.result === 'Perte' ? 'neg' : ''}">${fmtR(Number(t.rr))}</span></div>${steps}
       <p class="small muted" style="margin:0">Réponds honnêtement : c’est ce qui rend tes statistiques utiles.</p>
+      ${(() => { const g = gradeOf({ conf: t.conf || [] }); return `<div class="fl"><div class="row" style="justify-content:space-between"><span class="lbl">Qualité du setup : coche les confluences présentes</span>${Array.isArray(t.conf) && g ? `<span class="chip ${GRADE_CLS[g.g]}">${g.g} · ${g.note}/10</span>` : '<span class="chip">pas noté</span>'}</div>
+        <div class="conf-list">${confList().map((c) => `<button type="button" class="conf ${(t.conf || []).includes(c.id) ? 'on' : ''}" data-a="tf-conf" data-v="${c.id}"><span class="conf-box" aria-hidden="true"></span><span class="grow">${esc(c.name)}</span><span class="small muted">+${Number(c.pts) || 0}</span></button>`).join('')}</div></div>`; })()}
       ${cfg().questions.map((q, i) => `<div class="q"><p>${i + 1}. ${esc(q.text)}</p><div class="seg yn"><button class="${t.answers[q.id] === true ? 'on yes' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="1">Oui</button><button class="${t.answers[q.id] === false ? 'on no' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="0">Non</button></div></div>`).join('')}
       <div class="fl"><span class="lbl">Erreurs commises (facultatif)</span><div class="chips">${(cfg().mistakes || []).map((m) => `<button class="chip ${t.mistakes.includes(m.id) ? 'on' : ''}" data-a="tf-mistake" data-v="${m.id}">${esc(m.name)}</button>`).join('')}</div></div>
       <div class="fl"><span class="lbl">Ton état émotionnel pendant le trade</span><div class="chips">${EMOTIONS.map((e) => `<button class="chip ${t.emotion === e ? 'on' : ''}" data-a="tf-set" data-k="emotion" data-v="${e}">${e}</button>`).join('')}</div></div>
@@ -1878,7 +2025,7 @@ function renderTrade() {
     const lines = broken.map((q) => { const yes = tstats(all.filter((x) => x.answers && x.answers[q.id] === true)), no = tstats(all.filter((x) => x.answers && x.answers[q.id] === false));
       return `<div class="bad-box"><b>${esc(q.text)}</b><br><span class="small">Historique : respectée ${yes.n ? fmtR(yes.exp) : '–'} / trade · non respectée ${fmtR(no.exp)} / trade (${no.n} fois)</span></div>`; }).join('');
     openSheet(`<div class="sheet-h"><h3>Trade enregistré</h3></div>${steps}
-      <div class="row" style="gap:18px;margin:6px 0 10px"><div><div class="lbl">Plan suivi</div><div class="score ${t.planScore === 1 ? 'pos-t' : t.planScore >= 0.7 ? '' : 'neg-t'}">${pct(t.planScore)}</div></div><div><div class="lbl">Résultat</div><div class="score ${rCls(t.rr)}">${fmtR(t.rr)}</div></div></div>
+      <div class="row" style="gap:18px;margin:6px 0 10px"><div><div class="lbl">Plan suivi</div><div class="score ${t.planScore === 1 ? 'pos-t' : t.planScore >= 0.7 ? '' : 'neg-t'}">${pct(t.planScore)}</div></div><div><div class="lbl">Résultat</div><div class="score ${rCls(t.rr)}">${fmtR(t.rr)}</div></div>${gradeOf(t) ? `<div><div class="lbl">Setup</div><div class="score">${gradeOf(t).g} <span class="small muted">${gradeOf(t).note}/10</span></div></div>` : ''}</div>
       ${sheet.balNote ? `<div class="ok-box">${sheet.balNote}</div>` : ''}
       ${(t.photos || []).length ? photoStrip(t.photos, false) : ''}
       ${broken.length ? `<p style="margin:0 0 4px">${broken.length} écart(s) avec ton plan :</p>${lines}` : '<div class="ok-box">Plan suivi à 100 %. Quel que soit le résultat, c’est un trade bien exécuté.</div>'}
@@ -2233,6 +2380,12 @@ const A = {
   'acc-add': () => setCfg((c) => { (c.accounts = c.accounts || DEFAULT_ACCOUNTS()).push({ id: uid(), name: 'Nouveau compte', balance: 25000, riskMode: 'usd', risk: 100, ...ACC_DEFAULTS() }); }),
   'acc-del': (el) => askConfirm('Supprimer ce compte ? Ses trades restent enregistrés.', 'Supprimer', () => setCfg((c) => { c.accounts = c.accounts.filter((a) => a.id !== el.dataset.id); })),
   'tf-new-day': () => { const d = sheet.d; openTrade(null); sheet.t.date = d; renderTrade(); },
+  'tf-conf': (el) => { readTrade(); const c = sheet.t.conf || [], v = el.dataset.v; sheet.t.conf = c.includes(v) ? c.filter((x) => x !== v) : [...c, v]; renderTrade(); },
+  'conf-add': () => { const v = $('#conf-new').value.trim(), pts = Math.max(0, Number($('#conf-pts').value) || 1); if (v) setCfg((c) => { c.confluences = clone(c.confluences || DEFAULT_CONFLUENCES()); c.confluences.push({ id: uid(), name: v, pts }); }); },
+  'conf-del': (el) => askConfirm('Retirer cette confluence ? Les notes des trades seront recalculées sans elle.', 'Retirer', () => setCfg((c) => { c.confluences = (c.confluences || DEFAULT_CONFLUENCES()).filter((x) => x.id !== el.dataset.id); })),
+  'recap': () => openRecap(),
+  'rc-set': (el) => { recap[el.dataset.k] = el.dataset.k === 'hide' ? !recap.hide : el.dataset.v; openRecap(); },
+  'rc-share': () => shareRecap(),
   'tf-mistake': (el) => { readTrade(); const m = sheet.t.mistakes, v = el.dataset.v; sheet.t.mistakes = m.includes(v) ? m.filter((x) => x !== v) : [...m, v]; renderTrade(); },
   cal: (el) => {
     const v = el.dataset.v;
@@ -2261,6 +2414,7 @@ const A = {
   'tf-set': (el) => {
     readTrade(); const t = sheet.t, k = el.dataset.k, v = el.dataset.v;
     t[k] = t[k] === v && k === 'emotion' ? '' : v;
+    if (k === 'result' && (v === 'Perte' || v === 'BE') && t.target === '') { const w = tstats(tradesSorted().filter((x) => x.result === 'Gain')); if (w.avgWin) t.target = Math.round(w.avgWin * 10) / 10; }
     if (k === 'result') {
       const r = Math.abs(Number(t.rr) || 0);
       if (v === 'Perte' && (t.rr === '' || r === 0)) { t.rr = 1; sheet.autoRR = true; }
@@ -2275,7 +2429,14 @@ const A = {
     if (miss.length) { sheet.err = 'Il manque ' + miss.join(', ') + '.'; renderTrade(); return; }
     const m = Math.abs(Number(t.rr) || 0);
     t.rr = t.result === 'Perte' ? -m : t.result === 'BE' ? 0 : m;
-    t.pnl = signFor(t.pnl, t.result); sheet.err = ''; sheet.step = 2; renderTrade();
+    t.pnl = signFor(t.pnl, t.result); sheet.err = ''; sheet.step = 2;
+    if (!sheet.id && Array.isArray(t.conf) && !t.conf.length && !sheet.confInit) {
+      sheet.confInit = true; const ids = confList().map((c) => c.id), add = (x) => { if (ids.includes(x) && !t.conf.includes(x)) t.conf.push(x); };
+      if (!redNear(t.date, t.time)) add('c-news');
+      if (t.time && sessionOf(t.time) !== 'Hors horaires') add('c-kz');
+      if (t.trend === 'normale' || t.trend === 'convergente') add('c-trend');
+    }
+    renderTrade();
   },
   'tf-back': () => { readTrade(); sheet.step = 1; renderTrade(); },
   'tf-ans': (el) => { readTrade(); sheet.t.answers[el.dataset.q] = el.dataset.v === '1'; renderTrade(); },
@@ -2287,6 +2448,8 @@ const A = {
     const doc = { date: t.date, time: t.time, asset: assetOf(t), photos: t.photos || [], source: t.source || 'reel', order: t.order, trend: t.trend, result: t.result, rr: Number(t.rr) || 0,
       contracts: Number(t.contracts) || null, points: t.points === '' ? null : Number(t.points), answers, planScore: qs.length ? qs.filter((q) => answers[q.id]).length / qs.length : null,
       emotion: t.emotion || '', note: (t.note || '').trim(), setup: t.setup || '', mistakes: t.mistakes || [], updatedAt: Date.now() };
+    if (Array.isArray(t.conf)) doc.conf = t.conf.filter((x) => confList().some((c) => c.id === x));
+    if (t.result === 'Perte' || t.result === 'BE') { if (t.target !== '' && !isNaN(Number(t.target)) && Number(t.target) > 0) doc.target = Math.abs(Number(t.target)); if (t.after) doc.after = t.after; }
     const sp = signFor(t.pnl, t.result);
     doc.pnl = sp !== '' ? sp : pnlOf({ ...doc, pnl: null });
     doc.account = t.account || ((cfg().accounts || [])[0] || {}).id || '';
@@ -2430,7 +2593,7 @@ document.addEventListener('submit', (e) => { if (e.target.id === 'login-form') {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#sheet-wrap').hidden) closeSheet();
   if (e.key !== 'Enter' || e.target.tagName === 'TEXTAREA') return;
-  const map = { 'bw-kg': 'bw-add', 'setup-new': 'setup-add', 'mistake-new': 'mistake-add', 'quick-task': 'quick-task', 'man-min': 'man-add', 't-title': 'task-add', 'new-q': 'q-add', 'new-ex': 'ex-add', 'sub-new': 'sub-add' };
+  const map = { 'bw-kg': 'bw-add', 'setup-new': 'setup-add', 'mistake-new': 'mistake-add', 'conf-new': 'conf-add', 'quick-task': 'quick-task', 'man-min': 'man-add', 't-title': 'task-add', 'new-q': 'q-add', 'new-ex': 'ex-add', 'sub-new': 'sub-add' };
   if (map[e.target.id]) { e.preventDefault(); A[map[e.target.id]](); }
   else if (e.target.id && e.target.id.startsWith('nv-')) { e.preventDefault(); A['note-add']({ dataset: { id: e.target.id.slice(3) } }); }
 });
@@ -2457,6 +2620,10 @@ document.addEventListener('change', (e) => {
   else if (d.exnote) { const v = el.value.trim(); setCfg((c) => { const x = c.exercises.find((y) => y.id === d.exnote); if (x) x.note = v; }); }
   else if (d.setupName) { const v = el.value.trim(); if (v) setCfg((c) => { const x = c.setups.find((y) => y.id === d.setupName); if (x) x.name = v; }); }
   else if (d.setupRules) { setCfg((c) => { const x = c.setups.find((y) => y.id === d.setupRules); if (x) x.rules = el.value; }); }
+  else if (d.confName || d.confPts) {
+    const id = d.confName || d.confPts, v = d.confPts ? Math.max(0, Number(el.value) || 0) : el.value.trim();
+    if (v !== '') setCfg((c) => { c.confluences = clone(c.confluences || DEFAULT_CONFLUENCES()); const x = c.confluences.find((y) => y.id === id); if (x) x[d.confPts ? 'pts' : 'name'] = v; });
+  }
   else if (d.mistakeName) { const v = el.value.trim(); if (v) setCfg((c) => { const x = c.mistakes.find((y) => y.id === d.mistakeName); if (x) x.name = v; }); }
   else if (d.tplname) { const v = el.value.trim(); if (v) setCfg((c) => { const x = c.templates.find((y) => y.id === d.tplname); if (x) x.name = v; }); }
   else if (d.coef) { const v = Math.max(0, Number(el.value) || 0); setCfg((c) => { const s = c.subjects.find((x) => x.id === d.coef); if (s) { s.coefs = s.coefs || {}; s.coefs[d.ue] = v; } }); }

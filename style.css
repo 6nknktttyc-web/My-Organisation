@@ -467,3 +467,20 @@ ol.steps a{color:var(--accent)}
 .mkt-row.imp-fort .rail{background:var(--neg)}.mkt-row.imp-fort .mkt-t b{color:var(--neg)}
 .mkt-row.imp-moyen .rail{background:var(--warn)}.mkt-row.imp-moyen .mkt-t b{color:var(--warn)}
 .mkt-row.imp-info .rail{background:var(--muted);opacity:.6}.mkt-row.imp-info .mkt-t b,.mkt-row.imp-info .t{color:var(--muted)}
+
+/* v15 : note du setup, winrate par heure, stop & BE, carte récap */
+button.chip.accent{background:var(--accent-soft,rgba(10,132,255,.14));color:var(--accent);font-weight:600}
+.conf-list{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.conf{display:flex;align-items:center;gap:10px;text-align:left;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:transparent;color:inherit;font:inherit;cursor:pointer}
+.conf .conf-box{width:20px;height:20px;border-radius:6px;border:2px solid var(--line);flex:none;display:grid;place-items:center}
+.conf.on{border-color:var(--accent);background:var(--accent-soft,rgba(10,132,255,.1))}
+.conf.on .conf-box{background:var(--accent);border-color:var(--accent)}
+.conf.on .conf-box::after{content:"";width:6px;height:10px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.after-box{margin-top:12px;padding:12px;border-radius:16px;border:1px dashed var(--line)}
+.hbars{display:flex;flex-direction:column;gap:8px}
+.hbar{display:grid;grid-template-columns:34px 1fr 44px 58px 40px;align-items:center;gap:8px}
+.hbar-t{height:10px;border-radius:6px;background:var(--line);overflow:hidden;display:block}
+.hbar-t span{display:block;height:100%;border-radius:6px}
+.hbar-t .p{background:var(--pos-fill,var(--pos))}
+.hbar-t .q{background:var(--neg-fill,var(--neg))}
+.recap-img{display:block;width:100%;max-width:420px;margin:14px auto 0;border-radius:18px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
