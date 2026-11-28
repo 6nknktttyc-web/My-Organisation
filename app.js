@@ -782,6 +782,7 @@ function render() {
   $('#view').innerHTML = (views[tab] || vJour)();
   $$('#view .subnav').forEach((box) => { const on = $('.on', box); if (on) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2; });
   tick(); bindCharts(); renderRest();
+  if (tab === 'jour' || tab === 'trading') setTimeout(() => loadNews(false), 0);
 }
 const seg2 = (key, cur, opts) => `<div class="tabs2" role="tablist">${opts.map(([v, l]) => `<button class="${cur === v ? 'on' : ''}" data-a="sub" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
 const hero = (eyebrow, title, right = '') => `<section class="hero"><div class="hero-t"><p class="eyebrow">${eyebrow}</p><h1>${title}</h1></div>${right}</section>`;
@@ -863,6 +864,7 @@ function vJour() {
         <div class="kpi"><div class="k">Résultat</div><div class="v ${rCls(rDay)}">${fmtR(rDay)}</div></div>
         <div class="kpi"><div class="k">Plan suivi</div><div class="v">${pct(tstats(tr).plan)}</div></div></div>
       ${limitHit ? '<div class="bad-box">Limite du jour atteinte. Ferme la plateforme : la meilleure décision est de ne plus trader.</div>' : `<p class="small muted">Horaires de trading : ${windowsTxt()} · perte max ${R.maxLossR} R / jour</p>`}
+      ${(() => { const ev = mktOn(today).filter((x) => x.imp === 'fort' || x.kind === 'info'); return ev.length ? `<div class="warn-box"><b>Annonces aujourd’hui :</b> ${ev.map((x) => `${esc(x.name)}${x.at ? ' à <b>' + hm(x.at) + '</b>' : ''}`).join(' · ')}. Pas de position ouverte 5 minutes avant et après.</div>` : ''; })()}
       <button class="btn primary block" data-a="tf-new">+ Enregistrer un trade</button></section>
     <section class="panel">${vChrono(manual)}</section>
     <section class="panel"><h2 style="margin-bottom:6px">Prochains devoirs</h2>${examsList(21)}</section>
@@ -1121,7 +1123,8 @@ function coach(list, all) {
       text: d >= 0.1 ? 'Tu progresses.' : d > -0.3 ? 'Résultats récents stables par rapport à ton historique.' : 'Tes résultats récents sont nettement en baisse par rapport à ton historique.',
       action: d > -0.3 ? 'Garde la même routine, c’est elle qui paie.' : 'Réduis ta taille de moitié jusqu’à 5 trades gagnants, et relis ton journal des derniers jours pour trouver ce qui a changé.' }); }
   // 9. Séries et risque en dollars
-  const acc = (cfg().accounts || [])[0], risk = riskOfAccount(acc);
+  const lastReal = [...list].reverse().find((t) => t.source !== 'backtest'), accs = cfg().accounts || [];
+  const acc = accs.find((a) => lastReal && a.id === (lastReal.account || 'main')) || accs[0], risk = riskOfAccount(acc);
   if (st.worstL >= 2) add({ lvl: 'info', tag: 'Risque', n, title: `Pire série : ${st.worstL} pertes d’affilée · drawdown max ${fmtR(-st.dd)}`,
     text: `Avec ${fmtUSD(risk).replace('+', '')} de risque par trade, ce drawdown représente ${fmtUSD(-st.dd * risk)}. Statistiquement, une série 1,5 fois plus longue finira par arriver.`,
     action: `Vérifie que ton compte encaisse ${Math.ceil(st.worstL * 1.5)} pertes d’affilée (${fmtUSD(-Math.ceil(st.worstL * 1.5) * risk)}) sans toucher sa limite de perte. Sinon, baisse ton risque par trade.` });
@@ -1291,6 +1294,7 @@ function readDay() { const j = sheet.j; [['pre', 'dj-pre'], ['post', 'dj-post'],
 function renderDay() {
   const d = sheet.d, j = sheet.j, list = tradesSorted().filter((t) => t.date === d), st = tstats(list), usd = list.map(pnlOf).filter((v) => v != null);
   openSheet(`<div class="sheet-h"><h3>${cap(fmtD(parseIso(d), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</h3>${list.length ? `<span class="chip ${st.total > 0 ? 'pos' : st.total < 0 ? 'neg' : ''}">${fmtR(st.total)}${usd.length ? ' · ' + fmtUSD(sum(usd)) : ''}</span>` : ''}</div>
+    ${(() => { const ev = mktOn(d).filter((x) => x.imp === 'fort' || x.kind === 'info'); return ev.length ? `<div class="banner mkt-banner" style="margin-bottom:8px"><b>Annonces ce jour-là :</b> ${ev.map((x) => `${esc(x.name)}${x.at ? ' à ' + hm(x.at) : ''}`).join(' · ')}</div>` : ''; })()}
     ${list.length ? list.map(tradeRow).join('') : '<p class="empty">Aucun trade ce jour-là.</p>'}
     <button class="btn sm" style="margin-top:8px" data-a="tf-new-day">+ Trade ce jour-là</button>
     <div class="fl"><span class="lbl">Humeur et énergie</span><div class="seg">${[1, 2, 3, 4, 5].map((v) => `<button class="${j.mood === v ? 'on' : ''}" data-a="day-mood" data-v="${v}">${v}</button>`).join('')}</div></div>
@@ -1477,6 +1481,8 @@ function vSeance() {
   return `<section class="panel" style="margin-bottom:14px"><div class="f3" style="align-items:end">
       <label>Nom<input data-dr="name" value="${esc(d.name)}"></label><label>Date<input type="date" data-dr="date" value="${d.date}"></label>
       <label>Repos par défaut<select id="rest-default">${restOpts}</select></label></div>
+      ${(() => { const all = d.exercises.flatMap((e) => e.sets), ok = all.filter((x) => x.done), vol = sum(ok.map((x) => (Number(x.reps) || 0) * (Number(x.kg) || 0)));
+        return all.length ? `<div class="track" style="margin-top:10px" aria-label="Séries faites"><span style="width:${((ok.length / all.length) * 100).toFixed(1)}%;background:var(--accent)"></span></div><p class="small muted" style="margin:6px 0 0"><b>${ok.length} / ${all.length}</b> séries faites${vol ? ` · volume ${num(vol, 0)} kg` : ''}</p>` : ''; })()}
       <p class="small muted" style="margin:10px 0 0">Durée : <b class="mono" id="wk-clock">–</b>${sb && lsGet('push') !== '1' ? ' · Active les notifications (Plus → Réglages) pour être prévenu à la fin du repos, même écran verrouillé.' : ''}</p></section>
     ${d.exercises.map((e, i) => { const lp = lastPerf(e.exId, d.editId), sg = suggestion(e.exId, lp), def = exDef(e.exId) || {};
       return `<div class="ex-card"><div class="ex-card-h"><b class="grow">${esc(exName(e.exId))}</b>
@@ -1579,12 +1585,13 @@ function vEtudes() {
 function vTaches() {
   const today = iso(new Date()), all = tasksList(), open = all.filter((t) => !t.done), done = all.filter((t) => t.done);
   const late = open.filter((t) => t.due && t.due < today).sort((a, b) => a.due.localeCompare(b.due));
-  const up = open.filter((t) => t.due && t.due >= today).sort((a, b) => a.due.localeCompare(b.due));
+  const now0 = open.filter((t) => t.due === today);
+  const up = open.filter((t) => t.due && t.due > today).sort((a, b) => a.due.localeCompare(b.due));
   const nod = open.filter((t) => !t.due).sort((a, b) => (b.priority === 'haute') - (a.priority === 'haute'));
   const sec = (t, l) => (l.length ? `<p class="lbl" style="margin-top:14px">${t} · ${l.length}</p>${l.map(taskRow).join('')}` : '');
   return `<div class="grid">
     <section class="panel"><h2 style="margin-bottom:6px">Prochains devoirs</h2>${examsList(45)}<p class="small muted">Une tâche « Réviser » est créée automatiquement 2 jours avant chaque devoir.</p></section>
-    <section class="panel"><h2>À faire</h2>${open.length ? '' : '<p class="empty">Rien en attente.</p>'}${sec('En retard', late)}${sec('À venir', up)}${sec('Sans date', nod)}
+    <section class="panel"><h2>À faire</h2>${open.length ? '' : '<p class="empty">Rien en attente.</p>'}${sec('En retard', late)}${sec('Aujourd’hui', now0)}${sec('À venir', up)}${sec('Sans date', nod)}
       ${done.length ? `<div class="row" style="margin-top:14px"><button class="btn sm" data-a="toggle-done">${showDone ? 'Masquer' : 'Afficher'} les terminées (${done.length})</button>${showDone ? '<button class="btn sm ghost-danger" data-a="clear-done">Tout effacer</button>' : ''}</div>${showDone ? done.map(taskRow).join('') : ''}` : ''}</section>
     <section class="panel"><h2 style="margin-bottom:10px">Nouvelle tâche</h2><div class="stack" style="gap:10px">
       <label>Intitulé<input id="t-title" placeholder="ex : Dossier d’analyse financière, oral d’espagnol…"></label>
@@ -1653,6 +1660,16 @@ function vRevue() {
       <div class="kpi"><div class="k">Trades réels</div><div class="v">${st.n}</div><div class="d ${rCls(st.total)}">${fmtR(st.total)} · plan ${pct(st.plan)}</div></div>
       <div class="kpi"><div class="k">Séances muscu</div><div class="v">${works.length}</div><div class="d">${sum(works.map((w) => (w.exercises || []).reduce((s, e) => s + e.sets.length, 0)))} séries</div></div>
       <div class="kpi"><div class="k">Tâches terminées</div><div class="v">${tDone}</div><div class="d">${tLate} en retard</div></div></div></section>
+    ${trades.length ? (() => {
+      const best = [...trades].sort((a, b) => (Number(b.rr) || 0) - (Number(a.rr) || 0))[0], worst = [...trades].sort((a, b) => (Number(a.rr) || 0) - (Number(b.rr) || 0))[0];
+      const broken = cfg().questions.map((q) => [q, trades.filter((t) => t.answers && t.answers[q.id] === false).length]).filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
+      const usd = trades.map(pnlOf).filter((v) => v != null), emo = trades.filter((t) => NEG_EMO.includes(t.emotion)).length;
+      return `<section class="panel"><h2 style="margin-bottom:6px">Ton trading de la semaine</h2>
+        ${usd.length ? `<p class="small muted" style="margin-top:0">Résultat : <b class="${rCls(sum(usd))}">${fmtUSD(sum(usd))}</b> · ${st.wins} G · ${st.losses} P · ${st.be} BE</p>` : ''}
+        <button class="trow" data-a="tf-open" data-id="${best.id}"><span class="chip pos">Meilleur</span><span class="grow">${cap(fmtD(parseIso(best.date), { weekday: 'long' }))} ${best.time} · ${assetOf(best)}</span><span class="r ${rCls(best.rr)}">${fmtR(best.rr)}</span></button>
+        ${worst.id !== best.id ? `<button class="trow" data-a="tf-open" data-id="${worst.id}"><span class="chip neg">Pire</span><span class="grow">${cap(fmtD(parseIso(worst.date), { weekday: 'long' }))} ${worst.time} · ${assetOf(worst)}</span><span class="r ${rCls(worst.rr)}">${fmtR(worst.rr)}</span></button>` : ''}
+        ${broken.length ? `<div class="warn-box">Règle la moins respectée : « ${esc(broken[0][0].text)} » (${broken[0][1]} fois). C’est ton objectif n° 1 tout trouvé.</div>` : '<div class="ok-box">Toutes les règles de ton plan ont été respectées cette semaine.</div>'}
+        ${emo ? `<p class="small muted">${emo} trade${emo > 1 ? 's' : ''} pris en étant impatient, stressé, frustré ou en FOMO.</p>` : ''}</section>`; })() : ''}
     <section class="panel"><h2 style="margin-bottom:6px">Semaine suivante</h2>
       <p class="small muted" style="margin-top:0">${fmtH(edtMinutes(next))} de cours prévues.</p>
       ${nextExams.length ? nextExams.map((e) => `<div class="bad-box"><b>Devoir : ${esc(examSubject(e))}</b> · ${cap(fmtD(new Date(e.start), { weekday: 'long', day: 'numeric' }))} à ${hm(e.start)}</div>`).join('') : '<p class="empty">Aucun devoir la semaine prochaine.</p>'}</section>
@@ -1772,6 +1789,8 @@ function tradeWarnings(t) {
   if (others.length >= R.maxTrades) out.push(`Tu as déjà pris ${others.length} trade(s) ce jour-là, ta limite est de ${R.maxTrades}.`);
   if (r <= -R.maxLossR) out.push(`Ta perte du jour atteint déjà ${fmtR(r)} (limite ${R.maxLossR} R).`);
   if (t.time && sessionOf(t.time) === 'Hors horaires') out.push(`${t.time} est en dehors de tes horaires de trading (${windowsTxt()}).`);
+  const red = redNear(t.date, t.time);
+  if (red) out.push(`Annonce forte à ${hm(red.at)} : ${esc(red.name)}. Un trade pris juste autour d’une annonce, c’est un pari sur la volatilité, pas ton setup.`);
   return out.map((w) => `<div class="warn-box">${w}</div>`).join('');
 }
 function renderTrade() {
@@ -1879,7 +1898,19 @@ function showPhoto(p) {
 function openFinish() {
   const d = draft(), mins = d.startedAt ? Math.max(1, Math.round((Date.now() - d.startedAt) / 60000)) : 60;
   sheet = { kind: 'finish' };
-  openSheet(`<h3>Terminer la séance</h3><div class="stack" style="gap:10px;margin-top:10px">
+  // Charges suspectes (faute de frappe probable) et records battus
+  const odd = [], prs = [];
+  d.exercises.forEach((e) => {
+    const sets = e.sets.filter((x) => Number(x.reps) > 0), kgs = sets.map((x) => Number(x.kg) || 0), top = Math.max(0, ...kgs), name = exName(e.exId);
+    if (top > 0 && !/dégressi/i.test(name)) sets.forEach((x, j) => { const k = Number(x.kg) || 0; if (k < top * 0.5) odd.push(`${esc(name)} : ${num(k, 2)} kg sur une série, ${num(top, 2)} kg sur les autres`); });
+    const best = Math.max(0, ...sets.filter((x) => Number(x.kg) > 0).map(e1rm));
+    const prev = Math.max(0, ...workoutsSorted().filter((w) => w.id !== d.editId).flatMap((w) => (w.exercises || []).filter((x) => x.exId === e.exId).flatMap((x) => x.sets.filter((y) => Number(y.kg) > 0).map(e1rm))));
+    if (best > 0 && prev > 0 && best > prev + 0.05) prs.push(`${esc(name)} : ${fmtKg(best)} kg de 1RM estimé (avant ${fmtKg(prev)} kg)`);
+  });
+  openSheet(`<h3>Terminer la séance</h3>
+    ${prs.length ? `<div class="ok-box"><b>Record${prs.length > 1 ? 's' : ''} battu${prs.length > 1 ? 's' : ''} !</b><br>${prs.join('<br>')}</div>` : ''}
+    ${odd.length ? `<div class="warn-box"><b>Vérifie ces charges</b> (faute de frappe ?)<br>${odd.join('<br>')}<br><span class="small">Corrige-les dans la séance avant d’enregistrer, ou enregistre si c’est voulu.</span></div>` : ''}
+    <div class="stack" style="gap:10px;margin-top:10px">
     <label>Durée (minutes)<input id="fin-min" type="number" min="1" inputmode="numeric" value="${d.duration || Math.min(mins, 240)}"></label>
     <label style="flex-direction:row;align-items:center;gap:8px;color:var(--ink)"><input id="fin-count" type="checkbox" style="width:auto" ${d.editId ? '' : 'checked'}> Ajouter ce temps à mon objectif de musculation</label></div>
     <p class="err" id="fin-err"></p><div class="sheet-actions"><span class="grow"></span><button class="btn" data-a="close">Annuler</button><button class="btn primary" data-a="fin-save">Enregistrer</button></div>`);
@@ -1937,15 +1968,44 @@ function inMySession(at) {
   if (!at) return null; const m = toMin(hm(at));
   return sessionsOf().find((x) => m >= toMin(x.start) - 15 && m <= toMin(x.end)) || null;
 }
-/* Toutes les annonces à venir, triées : { at (Date|null), date, name, kind, imp, sub } */
-function mktEvents(days = 120) {
-  const today = iso(new Date()), lim = iso(addDays(new Date(), days)), out = [];
-  cpiUpcoming().forEach((d) => out.push({ at: cpiTime(d), date: d, name: 'CPI américain (inflation)', kind: 'cpi', imp: 'fort' }));
-  (evDoc().macro || []).forEach((e) => { const at = e.at ? new Date(e.at) : null; out.push({ at, date: at ? iso(at) : e.date, name: e.name, kind: e.imp === 'info' ? 'info' : 'macro', imp: e.imp }); });
-  earnList().forEach((e) => { const at = e.at ? new Date(e.at) : null;
+/* Annonces de la semaine en direct (ForexFactory, via la fonction « news ») : noms traduits */
+const FF_FR = {
+  'Non-Farm Employment Change': 'Emploi US (NFP)', 'Unemployment Rate': 'Taux de chômage US', 'Average Hourly Earnings m/m': 'Salaire horaire moyen',
+  'CPI m/m': 'CPI américain (inflation)', 'CPI y/y': 'CPI sur un an', 'Core CPI m/m': 'CPI hors énergie et alimentation', 'PPI m/m': 'PPI (prix à la production)', 'Core PPI m/m': 'PPI core',
+  'Core PCE Price Index m/m': 'PCE core (inflation préférée de la Fed)', 'PCE Price Index m/m': 'PCE', 'Federal Funds Rate': 'Décision de taux de la Fed', 'FOMC Statement': 'Communiqué de la Fed',
+  'FOMC Press Conference': 'Conférence de presse de la Fed', 'FOMC Meeting Minutes': 'Minutes de la Fed', 'Fed Chair Powell Speaks': 'Discours du président de la Fed',
+  'Advance GDP q/q': 'PIB US (1re estimation)', 'Prelim GDP q/q': 'PIB US (2e estimation)', 'Final GDP q/q': 'PIB US (final)', 'Prelim GDP Price Index q/q': 'Prix du PIB (2e estimation)',
+  'Retail Sales m/m': 'Ventes au détail', 'Core Retail Sales m/m': 'Ventes au détail hors auto', 'ISM Manufacturing PMI': 'ISM manufacturier', 'ISM Services PMI': 'ISM services',
+  'Flash Manufacturing PMI': 'PMI manufacturier (flash)', 'Flash Services PMI': 'PMI services (flash)', 'JOLTS Job Openings': 'Offres d’emploi JOLTS', 'ADP Non-Farm Employment Change': 'Emploi privé ADP',
+  'Unemployment Claims': 'Inscriptions au chômage', 'CB Consumer Confidence': 'Confiance des consommateurs', 'Prelim UoM Consumer Sentiment': 'Moral des ménages (Michigan)',
+  'Durable Goods Orders m/m': 'Commandes de biens durables', 'Core Durable Goods Orders m/m': 'Biens durables hors transport', 'Empire State Manufacturing Index': 'Indice Empire State',
+  'Philly Fed Manufacturing Index': 'Indice Fed de Philadelphie', 'Pending Home Sales m/m': 'Promesses de ventes de logements', 'New Home Sales': 'Ventes de logements neufs', 'Bank Holiday': 'Jour férié aux États-Unis',
+};
+const ffCal = () => (news && Array.isArray(news.cal) ? news.cal : []);
+/* Toutes les annonces connues (passées et à venir), triées : { at (Date|null), date, name, kind, imp, sub } */
+function mktEventsAll() {
+  const out = [], ff = ffCal();
+  // Semaine couverte par ForexFactory : ses annonces remplacent la liste rangée à la main pour ces jours-là.
+  const ffFrom = ff.length ? iso(mondayOf(new Date(ff[0].at))) : null, ffTo = ff.length ? iso(addDays(mondayOf(new Date(ff[0].at)), 6)) : null;
+  const inFf = (d) => ffFrom && d >= ffFrom && d <= ffTo;
+  CPI_DATES.filter((d) => !inFf(d)).forEach((d) => out.push({ at: cpiTime(d), date: d, name: 'CPI américain (inflation)', kind: 'cpi', imp: 'fort' }));
+  (evDoc().macro || []).forEach((e) => { const at = e.at ? new Date(e.at) : null, date = at ? iso(at) : e.date; if (!inFf(date)) out.push({ at, date, name: e.name, kind: e.imp === 'info' ? 'info' : 'macro', imp: e.imp }); });
+  ff.forEach((e) => { const at = new Date(e.at), info = e.imp === 'info';
+    out.push({ at: info ? null : at, date: iso(at), name: FF_FR[e.title] || e.title, kind: info ? 'info' : /^CPI/.test(e.title) ? 'cpi' : 'macro', imp: e.imp, ff: true, forecast: e.forecast, previous: e.previous }); });
+  (evDoc().earnings || []).forEach((e) => { const at = e.at ? new Date(e.at) : null;
     out.push({ at, date: e.date, name: 'Résultats ' + e.name, kind: 'earn', imp: 'fort', est: e.est || !e.confirmed, confirmed: e.confirmed, e }); });
-  return out.filter((x) => x.date >= today && x.date <= lim && (!x.at || x.at.getTime() > Date.now() - 2 * 3600e3))
-    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at ? a.at.getTime() : 0) - (b.at ? b.at.getTime() : 0)));
+  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at ? a.at.getTime() : 0) - (b.at ? b.at.getTime() : 0)));
+}
+/* Annonces à venir dans les `days` prochains jours */
+function mktEvents(days = 120) {
+  const today = iso(new Date()), lim = iso(addDays(new Date(), days));
+  return mktEventsAll().filter((x) => x.date >= today && x.date <= lim && (!x.at || x.at.getTime() > Date.now() - 2 * 3600e3));
+}
+const mktOn = (date) => mktEventsAll().filter((x) => x.date === date);
+/* Annonce forte à moins de 20 minutes d'un trade (même jour) */
+function redNear(date, time) {
+  if (!date || !time) return null; const m = toMin(time);
+  return mktEventsAll().find((x) => x.date === date && x.at && x.imp === 'fort' && Math.abs(toMin(hm(x.at)) - m) <= 20) || null;
 }
 const dayLabel = (d) => { const n = daysUntil(d); return n === 0 ? 'Aujourd’hui' : n === 1 ? 'Demain' : cap(fmtD(parseIso(d), { weekday: 'long', day: 'numeric', month: 'long' })); };
 function mktRow(x) {
@@ -1953,8 +2013,9 @@ function mktRow(x) {
   const chips = [x.kind === 'info' ? '<span class="chip">Marché fermé / horaires réduits</span>' : `<span class="chip ${x.imp === 'fort' ? 'neg' : 'warn'}">${x.imp === 'fort' ? 'Fort impact' : 'Impact moyen'}</span>`,
     ses ? `<span class="chip warn">Pendant ta session · ${esc(ses.name)}</span>` : '',
     x.kind === 'earn' && x.est ? '<span class="chip">À confirmer</span>' : ''].filter(Boolean).join('');
-  const sub = x.kind === 'earn' ? `Après la clôture US${x.e.eps != null ? ` · bénéfice par action attendu ${num(x.e.eps)} $` : ''}${x.est ? ' · heure habituelle' : ''}`
-    : x.kind === 'cpi' ? 'Inflation US : la plus grosse volatilité du mois' : x.kind === 'info' ? 'Horaires de la bourse américaine modifiés' : '';
+  const fc = x.ff && (x.forecast || x.previous) ? [x.forecast ? 'prévision ' + x.forecast : '', x.previous ? 'précédent ' + x.previous : ''].filter(Boolean).join(' · ') : '';
+  const sub = x.kind === 'earn' ? `${cap(earnWhen(x.e))}${x.e.eps != null ? ` · bénéfice par action attendu ${num(x.e.eps)} $` : ''}`
+    : x.kind === 'cpi' ? ['Inflation US : la plus grosse volatilité du mois', fc].filter(Boolean).join(' · ') : x.kind === 'info' ? 'Bourse américaine fermée ou horaires réduits' : fc;
   return `<div class="mkt-row ${x.kind} imp-${x.kind === 'info' ? 'info' : x.imp === 'fort' ? 'fort' : 'moyen'}"><div class="mkt-t">${x.at ? `<b>${hm(x.at)}</b>` : '<b>—</b>'}</div><span class="rail"></span>
     <div class="grow"><div class="t">${esc(x.name)}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}<div class="mkt-chips">${chips}</div></div></div>`;
 }

@@ -1,6 +1,6 @@
 /* Garde l'appli disponible hors connexion : réseau d'abord, copie locale en secours. */
-const CACHE = 'mon-organisation-v7';
-const SHELL = ['./', './index.html', './style.css?v=11', './app.js?v=11', './config.js?v=11', './manifest.webmanifest', './icon-192.png', './apple-touch-icon.png'];
+const CACHE = 'mon-organisation-v8';
+const SHELL = ['./', './index.html', './style.css?v=12', './app.js?v=12', './config.js?v=12', './manifest.webmanifest', './icon-192.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
