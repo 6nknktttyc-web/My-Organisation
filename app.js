@@ -209,11 +209,18 @@ const emptyS = () => Object.fromEntries(COLLS.map((c) => [c, {}]));
 let S = emptyS();
 let sb = null, user = null, mode = 'loading', loaded = false;
 let edtAuto = {}, edtFetchedAt = null, edtError = '';
+try { const c = JSON.parse(lsGet('edt-cache') || 'null'); if (c && c.weeks) { edtAuto = c.weeks; edtFetchedAt = c.at; } } catch (e) {}
 const queue = {}, failed = {};
 
 const cfg = () => S.config.main || FALLBACK;
 const cacheKey = () => 'cache-' + (user ? user.id : 'local');
-function saveCache() { lsSet(cacheKey(), JSON.stringify(S)); }
+// Copie locale écrite au plus toutes les 400 ms (et tout de suite quand l'appli passe en arrière-plan).
+let saveT = 0, saveK = '';
+function saveCache() { if (saveT) return; saveK = cacheKey(); saveT = setTimeout(saveNow, 400); }
+function saveNow() { if (!saveT) return; clearTimeout(saveT); saveT = 0; lsSet(saveK, JSON.stringify(S)); }
+addEventListener('pagehide', saveNow);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
+const early = []; // modifications faites avant la connexion à Supabase (affichage depuis la copie locale)
 function loadCache() {
   S = emptyS();
   try { const d = JSON.parse(lsGet(cacheKey())); if (d && d.config) COLLS.forEach((c) => { S[c] = d[c] || {}; }); } catch (e) {}
@@ -222,12 +229,12 @@ function loadCache() {
 function put(c, id, data) {
   S[c] = { ...S[c], [id]: data };
   saveCache(); scheduleRender();
-  if (sb && user) enqueue(c, id, data);
+  if (sb && user) enqueue(c, id, data); else if (user && mode === 'loading') early.push([c, id, data]);
 }
 function del(c, id) {
   const n = { ...S[c] }; delete n[id]; S[c] = n;
   saveCache(); scheduleRender();
-  if (sb && user) enqueue(c, id, null);
+  if (sb && user) enqueue(c, id, null); else if (user && mode === 'loading') early.push([c, id, null]);
 }
 function enqueue(c, id, data) {
   const k = c + '/' + id, e = queue[k] || (queue[k] = { busy: false, next: undefined });
@@ -253,6 +260,13 @@ function setCfg(mut) { const c = clone(cfg()); mut(c); put('config', 'main', c);
 
 async function initStore() {
   if (!APP.supabaseUrl || !APP.supabaseKey) { mode = 'local'; loadCache(); afterLoad(); return; }
+  // Affichage immédiat de la dernière copie connue, pendant que Supabase se charge.
+  const last0 = lsGet('last-user');
+  if (last0) { user = { id: last0 }; loadCache(); if (S.config.main) { loaded = true; render(); } }
+  if (!window.supabase) await new Promise((res) => {
+    const s = document.getElementById('sb-js'); if (!s) { res(); return; }
+    s.addEventListener('load', res); s.addEventListener('error', res); setTimeout(res, 10000);
+  });
   if (!window.supabase) {
     // Hors connexion au démarrage : on affiche la dernière copie connue.
     const last = lsGet('last-user'); if (last) user = { id: last };
@@ -260,12 +274,15 @@ async function initStore() {
   }
   sb = window.supabase.createClient(APP.supabaseUrl, APP.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true } });
   const { data } = await sb.auth.getSession();
-  if (!data.session) { showLogin(); return; }
+  if (!data.session) { user = null; loaded = false; S = emptyS(); early.length = 0; showLogin(); return; }
   await startSession(data.session.user);
 }
 async function startSession(u) {
+  const pre = loaded && user && user.id === u.id; // déjà affiché depuis la copie locale
   user = u; lsSet('last-user', u.id);
-  loadCache(); mode = 'sync'; setSync(); if (S.config.main) { loaded = true; render(); }
+  if (!pre) { early.length = 0; loadCache(); }
+  mode = 'sync'; setSync(); if (S.config.main) { loaded = true; render(); }
+  early.splice(0).forEach(([c, id, d]) => enqueue(c, id, d));
   await loadAll();
   subscribe();
   loadEdt(); loadGcal();
@@ -278,8 +295,19 @@ async function loadAll() {
     data.forEach((r) => { if (fresh[r.coll]) fresh[r.coll][r.id] = r.data; });
     if (data.length < step) break;
   }
-  S = fresh; saveCache(); afterLoad();
+  // Une écriture encore en route vers Supabase garde sa valeur locale (sinon elle reviendrait à l'ancienne valeur).
+  Object.keys(queue).concat(Object.keys(failed)).forEach((k) => {
+    const e = queue[k]; if (!failed[k] && !(e && (e.busy || e.next !== undefined))) return;
+    const i = k.indexOf('/'), c = k.slice(0, i), id = k.slice(i + 1); if (!fresh[c]) return;
+    if (S[c] && S[c][id] !== undefined) fresh[c][id] = S[c][id]; else delete fresh[c][id];
+  });
+  lastLoad = Date.now();
+  const same = loaded && JSON.stringify(fresh) === JSON.stringify(S);
+  S = fresh;
+  if (same && sessionLoaded) { setSync(); return; }
+  sessionLoaded = true; saveCache(); afterLoad();
 }
+let lastLoad = 0, sessionLoaded = false;
 function afterLoad() {
   if (!S.config.main) put('config', 'main', defaultConfig());
   else if ((S.config.main.version || 0) < 8) put('config', 'main', upgradeConfig(S.config.main));
@@ -369,7 +397,7 @@ function subscribe() {
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'docs', filter: 'user_id=eq.' + user.id }, apply)
     .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'docs' }, apply)
     .subscribe();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && user) { loadAll(); loadEdt(); loadGcal(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && user && Date.now() - lastLoad > 30e3) { loadAll(); loadEdt(); loadGcal(); } });
 }
 function setSync(m) {
   if (m) mode = m;
@@ -442,10 +470,15 @@ async function loadEdt() {
   // Range la dernière réponse d'UPPlanning reçue par Supabase (sécurité si la tâche planifiée a raté)
   const st = await sb.rpc('edt_store');
   edtError = st.error ? st.error.message : '';
+  // On ne retélécharge l'emploi du temps que s'il a changé depuis la dernière fois.
+  const head = await sb.from('edt_raw').select('fetched_at').eq('id', 1).maybeSingle();
+  if (head.error || !head.data) return;
+  if (Date.parse(head.data.fetched_at) === edtFetchedAt && Object.keys(edtAuto).length) { autoTasks(); return; }
   const { data, error } = await sb.from('edt_raw').select('body,fetched_at').eq('id', 1).maybeSingle();
   if (error || !data) return;
   edtFetchedAt = Date.parse(data.fetched_at);
   edtAuto = icsToWeeks(data.body, edtFetchedAt);
+  lsSet('edt-cache', JSON.stringify({ at: edtFetchedAt, weeks: edtAuto }));
   scheduleRender(); autoTasks();
 }
 async function refreshEdt() {
@@ -771,6 +804,7 @@ function scheduleRender() {
   renderQueued = true;
   setTimeout(() => { renderQueued = false; if (isEditing()) { pendingRender = true; return; } render(); }, 16);
 }
+let lastHtml = '', lastFirst = null;
 function render() {
   if (!loaded) return;
   pendingRender = false;
@@ -779,9 +813,14 @@ function render() {
   $('#top-sub').textContent = cap(fmtD(new Date(), { weekday: 'long', day: 'numeric', month: 'long' }));
   const views = { jour: vJour, semaine: vSemaine, trading: vTrading, muscu: vMuscu, etudes: vEtudes, plus: vPlus };
   for (const k in charts) delete charts[k];
-  $('#view').innerHTML = (views[tab] || vJour)();
-  $$('#view .subnav').forEach((box) => { const on = $('.on', box); if (on) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2; });
-  tick(); bindCharts(); renderRest();
+  const html = (views[tab] || vJour)(), v = $('#view');
+  // Rien n'a changé : on garde la page telle quelle (pas de saut, champs et défilement conservés).
+  if (html !== lastHtml || !v.firstElementChild || v.firstElementChild !== lastFirst) {
+    v.innerHTML = html; lastHtml = html; lastFirst = v.firstElementChild;
+    $$('#view .subnav').forEach((box) => { const on = $('.on', box); if (on) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2; });
+    bindCharts();
+  }
+  tick(); renderRest();
   if (tab === 'jour' || tab === 'trading') setTimeout(() => loadNews(false), 0);
 }
 const seg2 = (key, cur, opts) => `<div class="tabs2" role="tablist">${opts.map(([v, l]) => `<button class="${cur === v ? 'on' : ''}" data-a="sub" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
@@ -1586,12 +1625,14 @@ function vTaches() {
   const today = iso(new Date()), all = tasksList(), open = all.filter((t) => !t.done), done = all.filter((t) => t.done);
   const late = open.filter((t) => t.due && t.due < today).sort((a, b) => a.due.localeCompare(b.due));
   const now0 = open.filter((t) => t.due === today);
-  const up = open.filter((t) => t.due && t.due > today).sort((a, b) => a.due.localeCompare(b.due));
+  const soon = iso(addDays(new Date(), 14));
+  const upAll = open.filter((t) => t.due && t.due > today).sort((a, b) => a.due.localeCompare(b.due));
+  const up = upAll.filter((t) => t.due <= soon), later = upAll.filter((t) => t.due > soon);
   const nod = open.filter((t) => !t.due).sort((a, b) => (b.priority === 'haute') - (a.priority === 'haute'));
   const sec = (t, l) => (l.length ? `<p class="lbl" style="margin-top:14px">${t} · ${l.length}</p>${l.map(taskRow).join('')}` : '');
   return `<div class="grid">
     <section class="panel"><h2 style="margin-bottom:6px">Prochains devoirs</h2>${examsList(45)}<p class="small muted">Une tâche « Réviser » est créée automatiquement 2 jours avant chaque devoir.</p></section>
-    <section class="panel"><h2>À faire</h2>${open.length ? '' : '<p class="empty">Rien en attente.</p>'}${sec('En retard', late)}${sec('Aujourd’hui', now0)}${sec('À venir', up)}${sec('Sans date', nod)}
+    <section class="panel"><h2>À faire</h2>${open.length ? '' : '<p class="empty">Rien en attente.</p>'}${sec('En retard', late)}${sec('Aujourd’hui', now0)}${sec('À venir', up)}${sec('Plus tard', later)}${sec('Sans date', nod)}
       ${done.length ? `<div class="row" style="margin-top:14px"><button class="btn sm" data-a="toggle-done">${showDone ? 'Masquer' : 'Afficher'} les terminées (${done.length})</button>${showDone ? '<button class="btn sm ghost-danger" data-a="clear-done">Tout effacer</button>' : ''}</div>${showDone ? done.map(taskRow).join('') : ''}` : ''}</section>
     <section class="panel"><h2 style="margin-bottom:10px">Nouvelle tâche</h2><div class="stack" style="gap:10px">
       <label>Intitulé<input id="t-title" placeholder="ex : Dossier d’analyse financière, oral d’espagnol…"></label>
@@ -2117,7 +2158,7 @@ const A = {
   'confirm-yes': () => { const f = confirmFn; closeSheet(); if (f) f(); },
   sub: (el) => { if (el.dataset.k === 'unit') { tUnit = el.dataset.v; lsSet('tunit', tUnit); render(); return; } sub[el.dataset.k] = el.dataset.v; lsSet('sub-' + el.dataset.k, el.dataset.v); render(); animateView(); },
   signup: () => doAuth(true),
-  logout: () => askConfirm('Te déconnecter de cet appareil ?', 'Se déconnecter', async () => { await sb.auth.signOut(); user = null; loaded = false; S = emptyS(); showLogin(); }),
+  logout: () => askConfirm('Te déconnecter de cet appareil ?', 'Se déconnecter', async () => { saveNow(); await sb.auth.signOut(); user = null; loaded = false; sessionLoaded = false; S = emptyS(); showLogin(); }),
   theme: () => { const cur = lsGet('theme') || 'auto', nxt = cur === 'auto' ? 'dark' : cur === 'dark' ? 'light' : 'auto'; applyTheme(nxt); toast({ auto: 'Thème automatique', dark: 'Thème sombre', light: 'Thème clair' }[nxt]); },
   'theme-set': (el) => { applyTheme(el.dataset.v); render(); },
   'goto-edt': () => { tab = 'plus'; sub.plus = 'reglages'; render(); setTimeout(() => { const e = $('#edt-settings'); if (e) e.scrollIntoView({ behavior: 'smooth' }); }, 30); },
@@ -2453,6 +2494,7 @@ document.addEventListener('focusout', () => { setTimeout(() => { if (pendingRend
 /* ---- Horloges (chrono, Pomodoro, repos, durée de séance) ---- */
 let handling = false;
 function tick() {
+  if (document.hidden || !loaded) return;
   const t = cfg().timer, c = $('#clock');
   if (t) {
     const el = Date.now() - t.start;

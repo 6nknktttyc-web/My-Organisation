@@ -1,24 +1,41 @@
-/* Garde l'appli disponible hors connexion : réseau d'abord, copie locale en secours. */
-const CACHE = 'mon-organisation-v8';
-const SHELL = ['./', './index.html', './style.css?v=12', './app.js?v=12', './config.js?v=12', './manifest.webmanifest', './icon-192.png', './apple-touch-icon.png'];
+/* Garde l'appli rapide et disponible hors connexion.
+   - Fichiers versionnés (app.js?v=…, style.css?v=…, Supabase, icônes) : copie locale d'abord, réseau seulement la première fois.
+   - Page d'accueil : réseau d'abord (pour voir les mises à jour), copie locale si le réseau traîne plus de 2,5 s. */
+const CACHE = 'mon-organisation-v9';
+const SB = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js';
+const SHELL = ['./', './index.html', './style.css?v=13', './app.js?v=13', './config.js?v=13', './manifest.webmanifest', './icon-192.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).then(() => c.add(SB).catch(() => {}))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
+
+const keep = (req, res) => { if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); } return res; };
+function cacheFirst(req) {
+  return caches.match(req).then((r) => r || fetch(req).then((res) => keep(req, res)));
+}
+function networkFirst(e) {
+  const req = e.request;
+  const net = fetch(req, { cache: 'no-cache' }).then((res) => keep(req, res));
+  e.waitUntil(net.catch(() => {}));
+  const local = () => caches.match(req).then((r) => r || caches.match('./index.html'));
+  return new Promise((resolve) => {
+    let done = false;
+    const give = (r) => { if (!done && r) { done = true; resolve(r); } };
+    const t = setTimeout(() => local().then(give), 2500);
+    net.then((r) => { clearTimeout(t); give(r); })
+      .catch(() => local().then((r) => { clearTimeout(t); if (r) give(r); else if (!done) { done = true; resolve(Response.error()); } }));
+  });
+}
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET') return;
-  const cacheable = url.origin === location.origin || url.hostname === 'cdn.jsdelivr.net' || url.hostname.endsWith('gstatic.com') || url.hostname === 'fonts.googleapis.com';
-  if (!cacheable) return; // les appels à Supabase passent directement
-  e.respondWith(
-    fetch(e.request, url.origin === location.origin ? { cache: 'no-cache' } : undefined).then((res) => {
-      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
-      return res;
-    }).catch(() => caches.match(e.request).then((r) => r || caches.match('./index.html')))
-  );
+  const same = url.origin === location.origin;
+  if (!same && url.hostname !== 'cdn.jsdelivr.net') return; // les appels à Supabase passent directement
+  const versioned = !same || url.searchParams.has('v') || /\.(png|webmanifest)$/.test(url.pathname);
+  e.respondWith(versioned ? cacheFirst(e.request) : networkFirst(e));
 });
 
 /* Notifications des rappels */
