@@ -53,14 +53,18 @@ const DEFAULT_CONFLUENCES = () => [
   { id: 'c-htf', name: 'Sur un niveau important du daily ou du weekly', pts: 1 },
   { id: 'c-news', name: 'Aucune annonce forte dans les 20 minutes', pts: 1 },
 ];
-const GRADES = [['A+', 9], ['A', 7], ['B', 5], ['C', 0]];
-const GRADE_CLS = { 'A+': 'pos', A: 'pos', B: 'warn', C: 'neg' };
+/* Barème (comme TradeFlow) : note sur 10 = score ÷ « score pour 10/10 » × 10, arrondie ; trade valide dès la note `trade`. */
+const SCALE0 = { max: 0, ap: 9, a: 7, b: 5, c: 0, trade: 0 };
+const scale = () => ({ ...SCALE0, ...(cfg().gradeScale || {}) });
+const gradesList = () => { const k = scale(); return [['A+', k.ap], ['A', k.a], ['B', k.b], ['C', k.c], ...(k.c > 0 ? [['D', 0]] : [])]; };
+const GRADE_CLS = { 'A+': 'pos', A: 'pos', B: 'warn', C: 'neg', D: 'neg' };
 const confList = () => cfg().confluences || DEFAULT_CONFLUENCES();
 function gradeOf(t) {
   if (!t || !Array.isArray(t.conf)) return null;
-  const L = confList(), max = sum(L.map((c) => Number(c.pts) || 0)); if (!max) return null;
-  const note = Math.round((sum(L.filter((c) => t.conf.includes(c.id)).map((c) => Number(c.pts) || 0)) / max) * 10);
-  return { note, g: GRADES.find(([, m]) => note >= m)[0] };
+  const L = confList(), k = scale(), max = Number(k.max) || sum(L.map((c) => Number(c.pts) || 0)); if (!max) return null;
+  const score = sum(L.filter((c) => t.conf.includes(c.id)).map((c) => Number(c.pts) || 0));
+  const note = Math.min(10, Math.round((score / max) * 10));
+  return { note, score, g: gradesList().find(([, m]) => note >= m)[0], ok: !k.trade || note >= k.trade };
 }
 const gradeChip = (t) => { const g = gradeOf(t); return g ? `<span class="chip ${GRADE_CLS[g.g]}" title="Note du setup : ${g.note}/10">${g.g}</span>` : ''; };
 const TRENDS = [['contre', 'Contre-tendance'], ['neutre', 'Tendance neutre'], ['normale', 'Tendance normale'], ['convergente', 'Tendance + convergente']];
@@ -1038,7 +1042,7 @@ function insights(list) {
   if (ok.length >= 2 && ko.length >= 2) { const a = tstats(ok), b = tstats(ko); out.push([a.exp >= b.exp ? 'pos' : 'neg', 'Discipline', `Plan suivi à 100 % : <b>${fmtR(a.exp)}</b> par trade. Avec au moins un écart : <b>${fmtR(b.exp)}</b> par trade (${ko.length} trades).`]); }
   const qs = cfg().questions.map((q) => [q, list.filter((t) => t.answers && t.answers[q.id] === false).length]).sort((a, b) => b[1] - a[1]);
   if (qs.length && qs[0][1] > 0) out.push(['neg', 'Règle', `La règle que tu enfreins le plus : « ${esc(qs[0][0].text)} » (${qs[0][1]} fois).`]);
-  const ga = list.filter((t) => gradeOf(t) && ['A+', 'A'].includes(gradeOf(t).g)), gb = list.filter((t) => gradeOf(t) && ['B', 'C'].includes(gradeOf(t).g));
+  const ga = list.filter((t) => gradeOf(t) && ['A+', 'A'].includes(gradeOf(t).g)), gb = list.filter((t) => gradeOf(t) && ['B', 'C', 'D'].includes(gradeOf(t).g));
   if (ga.length >= 2 && gb.length >= 2) { const a = tstats(ga), b = tstats(gb); out.push([a.exp >= b.exp ? 'pos' : 'neg', 'Note', a.exp >= b.exp ? `Tes setups <b>A / A+</b> rapportent ${fmtR(a.exp)} par trade, contre ${fmtR(b.exp)} pour les <b>B / C</b>. ${b.exp < 0 ? 'Ne prends plus que les A et A+.' : 'Privilégie les A et A+.'}` : `Surprise : tes <b>B / C</b> (${fmtR(b.exp)}/trade) font mieux que tes <b>A / A+</b> (${fmtR(a.exp)}/trade). Revois les points de tes confluences dans « Setup ».`]); }
   const st = tstats(list); if (st.worstL >= 3) out.push(['info', 'Séries', `Ta pire série : ${st.worstL} pertes d’affilée. Une règle « stop après 2 pertes » limiterait ce risque.`]);
   return out.map(([c, tag, txt]) => `<div class="insight"><span class="ins-tag ${c}">${tag}</span><span>${txt}</span></div>`).join('') || '<p class="empty">Pas encore assez de trades par catégorie.</p>';
@@ -1079,7 +1083,7 @@ function vStats() {
     <div class="grid">${hourChart(list)}${mistakeCost(list)}</div>
     ${slBe(list)}
     <div class="grid">
-      ${breakdown('Par note du setup', groupBy(list, (t) => (gradeOf(t) || {}).g, GRADES.map((x) => x[0])))}
+      ${breakdown('Par note du setup', groupBy(list, (t) => (gradeOf(t) || {}).g, gradesList().map((x) => x[0])))}
       ${breakdown('Par tendance', groupBy(list, (t) => TREND_L[t.trend], TRENDS.map((x) => x[1])))}
       ${(cfg().setups || []).length > 1 ? breakdown('Par setup', groupBy(list, (t) => setupName(t.setup) || 'Sans setup', [...(cfg().setups || []).map((x) => x.name), 'Sans setup'])) : ''}
       ${(cfg().accounts || []).length > 1 ? breakdown('Par compte', groupBy(list, (t) => accountName(t.account) || 'Sans compte', cfg().accounts.map((x) => x.name))) : ''}
@@ -1492,10 +1496,12 @@ function vPlaybook() {
 
 function vConfluences(all) {
   const L = confList(), max = sum(L.map((c) => Number(c.pts) || 0)), graded = all.filter((t) => gradeOf(t));
-  const rows = GRADES.map(([g]) => { const st = tstats(graded.filter((t) => gradeOf(t).g === g)); return `<div class="kpi"><div class="k"><span class="chip ${GRADE_CLS[g]}">${g}</span></div><div class="v ${rCls(st.exp)}">${st.n ? fmtR(st.exp) : '–'}</div><div class="d">${st.n} trade${st.n > 1 ? 's' : ''} · ${st.n ? pct(st.winrate) : '–'}</div></div>`; }).join('');
+  const k = scale(), rows = gradesList().map(([g]) => { const st = tstats(graded.filter((t) => gradeOf(t).g === g)); return `<div class="kpi"><div class="k"><span class="chip ${GRADE_CLS[g]}">${g}</span></div><div class="v ${rCls(st.exp)}">${st.n ? fmtR(st.exp) : '–'}</div><div class="d">${st.n} trade${st.n > 1 ? 's' : ''} · ${st.n ? pct(st.winrate) : '–'}</div></div>`; }).join('');
   return `<section class="panel"><h2>Ma note de setup (A+ / A / B / C)</h2>
-    <p class="small muted" style="margin-top:2px">À l’étape 2 d’un trade, tu coches les confluences présentes. Note sur 10 = points cochés ÷ ${max} × 10. <b>A+</b> dès 9, <b>A</b> dès 7, <b>B</b> dès 5, sinon <b>C</b>.</p>
-    <div class="kpis" style="grid-template-columns:repeat(4,1fr);margin:10px 0">${rows}</div>
+    <p class="small muted" style="margin-top:2px">À l’étape 2 d’un trade, tu coches les confluences présentes. Note sur 10 = points cochés ÷ ${Number(k.max) || max} × 10, arrondie.</p>
+    ${cfg().gradeScale ? `<div class="scale-grid"><label>Score pour 10/10<input type="number" min="1" data-cfg="gradeScale.max" value="${k.max}"></label><label>Trade valide dès<input type="number" min="0" max="10" data-cfg="gradeScale.trade" value="${k.trade}"></label>
+      <label>A+ dès<input type="number" min="0" max="10" data-cfg="gradeScale.ap" value="${k.ap}"></label><label>A dès<input type="number" min="0" max="10" data-cfg="gradeScale.a" value="${k.a}"></label><label>B dès<input type="number" min="0" max="10" data-cfg="gradeScale.b" value="${k.b}"></label><label>C dès<input type="number" min="0" max="10" data-cfg="gradeScale.c" value="${k.c}"></label></div>` : `<p class="small muted"><b>A+</b> dès ${k.ap}, <b>A</b> dès ${k.a}, <b>B</b> dès ${k.b}, sinon <b>C</b>.</p>`}
+    <div class="kpis" style="grid-template-columns:repeat(${gradesList().length},1fr);margin:10px 0">${rows}</div>
     <p class="small muted" style="margin:0 0 8px">R par trade et winrate selon la note${graded.length ? '' : ' (aucun trade noté pour l’instant)'}.</p>
     ${L.map((c) => `<div class="qrow"><input data-conf-name="${c.id}" value="${esc(c.name)}" aria-label="Confluence"><input data-conf-pts="${c.id}" type="number" min="0" step="1" value="${Number(c.pts) || 0}" style="width:64px" aria-label="Points"><button class="icon-btn" data-a="conf-del" data-id="${c.id}" aria-label="Retirer">✕</button></div>`).join('')}
     <div class="qrow"><input id="conf-new" placeholder="Nouvelle confluence"><input id="conf-pts" type="number" min="0" step="1" value="1" style="width:64px" aria-label="Points"><button class="icon-btn" data-a="conf-add" aria-label="Ajouter" style="color:var(--accent)">＋</button></div></section>`;
@@ -2013,6 +2019,7 @@ function renderTrade() {
     openSheet(`<div class="sheet-h"><h3>As-tu suivi ton plan ?</h3><span class="chip ${t.result === 'Gain' ? 'pos' : t.result === 'Perte' ? 'neg' : ''}">${fmtR(Number(t.rr))}</span></div>${steps}
       <p class="small muted" style="margin:0">Réponds honnêtement : c’est ce qui rend tes statistiques utiles.</p>
       ${(() => { const g = gradeOf({ conf: t.conf || [] }); return `<div class="fl"><div class="row" style="justify-content:space-between"><span class="lbl">Qualité du setup : coche les confluences présentes</span>${Array.isArray(t.conf) && g ? `<span class="chip ${GRADE_CLS[g.g]}">${g.g} · ${g.note}/10</span>` : '<span class="chip">pas noté</span>'}</div>
+        ${Array.isArray(t.conf) && g && scale().trade ? `<p class="small ${g.ok ? 'pos-t' : 'neg-t'}" style="margin:4px 0 0">${g.ok ? '✅ Trade valide selon ton barème' : `❌ Pas de trade : ton barème demande au moins ${scale().trade}/10`}</p>` : ''}
         <div class="conf-list">${confList().map((c) => `<button type="button" class="conf ${(t.conf || []).includes(c.id) ? 'on' : ''}" data-a="tf-conf" data-v="${c.id}"><span class="conf-box" aria-hidden="true"></span><span class="grow">${esc(c.name)}</span><span class="small muted">+${Number(c.pts) || 0}</span></button>`).join('')}</div></div>`; })()}
       ${cfg().questions.map((q, i) => `<div class="q"><p>${i + 1}. ${esc(q.text)}</p><div class="seg yn"><button class="${t.answers[q.id] === true ? 'on yes' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="1">Oui</button><button class="${t.answers[q.id] === false ? 'on no' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="0">Non</button></div></div>`).join('')}
       <div class="fl"><span class="lbl">Erreurs commises (facultatif)</span><div class="chips">${(cfg().mistakes || []).map((m) => `<button class="chip ${t.mistakes.includes(m.id) ? 'on' : ''}" data-a="tf-mistake" data-v="${m.id}">${esc(m.name)}</button>`).join('')}</div></div>
