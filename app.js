@@ -1002,7 +1002,7 @@ function tradeRow(t) {
   const sc = t.planScore;
   return `<button class="trow" data-a="tf-open" data-id="${t.id}"><span class="mono small muted">${t.time}</span><span class="chip mono">${assetOf(t)}</span><span class="chip">${t.order === 'Long' ? '↑ Long' : '↓ Short'}</span>${gradeChip(t)}${(t.photos || []).length ? `<span class="chip" title="Photos">${t.photos.length} photo${t.photos.length > 1 ? 's' : ''}</span>` : ''}${t.source === 'backtest' ? '<span class="chip warn">Backtest</span>' : ''}
     <span class="grow">${t.setup && setupName(t.setup) ? `<b>${esc(setupName(t.setup))}</b> · ` : ''}${esc(TREND_L[t.trend] || '–')}${t.emotion ? `<span class="muted small"> · ${esc(t.emotion)}</span>` : ''}${(t.mistakes || []).length ? `<span class="small neg-t"> · ${t.mistakes.length} erreur${t.mistakes.length > 1 ? 's' : ''}</span>` : ''}</span>
-    ${sc == null ? '' : `<span class="chip ${sc === 1 ? 'pos' : sc >= 0.7 ? 'warn' : 'neg'}">plan ${pct(sc)}</span>`}<span class="r ${rCls(t.rr)}">${fmtR(t.rr)}${pnlOf(t) != null ? `<span class="small muted" style="display:block;font-weight:400">${fmtUSD(pnlOf(t))}</span>` : ''}</span></button>`;
+    ${t.needsComment && !t.note ? '<span class="chip warn">à commenter</span>' : ''}${sc == null ? '' : `<span class="chip ${sc === 1 ? 'pos' : sc >= 0.7 ? 'warn' : 'neg'}">plan ${pct(sc)}</span>`}<span class="r ${rCls(t.rr)}">${fmtR(t.rr)}${pnlOf(t) != null ? `<span class="small muted" style="display:block;font-weight:400">${fmtUSD(pnlOf(t))}</span>` : ''}</span></button>`;
 }
 function vJournal() {
   const list = tradesSorted().reverse();
@@ -2024,6 +2024,7 @@ function renderTrade() {
       ${cfg().questions.map((q, i) => `<div class="q"><p>${i + 1}. ${esc(q.text)}</p><div class="seg yn"><button class="${t.answers[q.id] === true ? 'on yes' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="1">Oui</button><button class="${t.answers[q.id] === false ? 'on no' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="0">Non</button></div></div>`).join('')}
       <div class="fl"><span class="lbl">Erreurs commises (facultatif)</span><div class="chips">${(cfg().mistakes || []).map((m) => `<button class="chip ${t.mistakes.includes(m.id) ? 'on' : ''}" data-a="tf-mistake" data-v="${m.id}">${esc(m.name)}</button>`).join('')}</div></div>
       <div class="fl"><span class="lbl">Ton état émotionnel pendant le trade</span><div class="chips">${EMOTIONS.map((e) => `<button class="chip ${t.emotion === e ? 'on' : ''}" data-a="tf-set" data-k="emotion" data-v="${e}">${e}</button>`).join('')}</div></div>
+      ${t.autoNote ? `<div class="ok-box small"><b>Ajouté automatiquement depuis Tradovate.</b> ${esc(t.autoNote)}<br>Ajoute ton commentaire ci-dessous et coche « Prise de liquidité Bookmap » si tu l’avais : il sera recopié dans TradeFlow.</div>` : ''}
       <label>Note (ce que tu as vu, ce que tu retiens)<textarea id="tf-note">${esc(t.note || '')}</textarea></label><p class="err">${esc(sheet.err)}</p>
       <div class="sheet-actions"><button class="btn" data-a="tf-back">Retour</button><span class="grow"></span><button class="btn primary" data-a="tf-save">Enregistrer le trade</button></div>`);
   } else {
@@ -2462,7 +2463,11 @@ const A = {
     doc.account = t.account || ((cfg().accounts || [])[0] || {}).id || '';
     if ((cfg().accounts || []).length > 1 && cfg().lastAccount !== doc.account) setCfg((c) => { c.lastAccount = doc.account; });
     const id = sheet.id || sheet.tradeId || uid(), isNew = !sheet.id && !S.trades[id];
-    put('trades', id, doc);
+    // Garde les infos ajoutées automatiquement (Tradovate, TradeFlow) qui ne sont pas dans le formulaire.
+    const prev = S.trades[id] || {}, keep = {};
+    ['autoNote', 'fromTradovate', 'fromTradeFlow', 'tradeflow', 'noteSynced'].forEach((k) => { if (prev[k] !== undefined) keep[k] = prev[k]; });
+    if (prev.needsComment) keep.needsComment = !doc.note;
+    put('trades', id, { ...keep, ...doc });
     sheet.balNote = '';
     if (isNew && doc.source !== 'backtest' && doc.pnl != null) {
       const acc = (cfg().accounts || []).find((a) => a.id === doc.account);

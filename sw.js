@@ -1,9 +1,9 @@
 /* Garde l'appli rapide et disponible hors connexion.
    - Fichiers versionnés (app.js?v=…, style.css?v=…, Supabase, icônes) : copie locale d'abord, réseau seulement la première fois.
    - Page d'accueil : réseau d'abord (pour voir les mises à jour), copie locale si le réseau traîne plus de 2,5 s. */
-const CACHE = 'mon-organisation-v13';
+const CACHE = 'mon-organisation-v14';
 const SB = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js';
-const SHELL = ['./', './index.html', './style.css?v=17', './app.js?v=17', './config.js?v=17', './manifest.webmanifest', './icon-192.png', './apple-touch-icon.png'];
+const SHELL = ['./', './index.html', './style.css?v=18', './app.js?v=18', './config.js?v=18', './manifest.webmanifest', './icon-192.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).then(() => c.add(SB).catch(() => {}))).then(() => self.skipWaiting()));
