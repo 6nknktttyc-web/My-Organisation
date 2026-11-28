@@ -477,7 +477,10 @@ async function loadEdt() {
   const { data, error } = await sb.from('edt_raw').select('body,fetched_at').eq('id', 1).maybeSingle();
   if (error || !data) return;
   edtFetchedAt = Date.parse(data.fetched_at);
-  edtAuto = icsToWeeks(data.body, edtFetchedAt);
+  // UPPlanning n'envoie que les semaines à venir : on garde les deux derniers mois déjà passés.
+  const prev = edtAuto, fresh = icsToWeeks(data.body, edtFetchedAt), first = Object.keys(fresh).sort()[0] || '9999', old = iso(addDays(new Date(), -63));
+  Object.keys(prev).forEach((k) => { if (!fresh[k] && k < first && k >= old) fresh[k] = prev[k]; });
+  edtAuto = fresh;
   lsSet('edt-cache', JSON.stringify({ at: edtFetchedAt, weeks: edtAuto }));
   scheduleRender(); autoTasks();
 }
