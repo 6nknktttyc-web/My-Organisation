@@ -9,6 +9,8 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const uid = () => Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 8);
+// N'accepte que les liens web : bloque javascript:, data:… venus d'un flux externe
+const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : '');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad = (n) => String(n).padStart(2, '0');
 const sum = (a) => a.reduce((s, x) => s + (Number(x) || 0), 0);
@@ -1269,11 +1271,11 @@ function coach(list, all) {
   // 5. Règles du plan et erreurs
   cfg().questions.map((q) => { const yes = list.filter((t) => t.answers && t.answers[q.id] === true), no = list.filter((t) => t.answers && t.answers[q.id] === false); return [q, yes, no, (exp(yes) - exp(no)) * no.length]; })
     .filter(([, yes, no, c]) => no.length >= 2 && yes.length >= 2 && c > 0).sort((a, b) => b[3] - a[3]).slice(0, 2)
-    .forEach(([q, yes, no, c]) => add({ lvl: 'neg', tag: 'Règle', n: no.length, gain: c, title: `« ${q.text} » non respectée ${no.length} fois`,
+    .forEach(([q, yes, no, c]) => add({ lvl: 'neg', tag: 'Règle', n: no.length, gain: c, title: `« ${esc(q.text)} » non respectée ${no.length} fois`,
       text: `Respectée : ${fmtR(exp(yes))} par trade. Non respectée : ${fmtR(exp(no))} par trade. Ce manque de discipline t’a coûté environ ${num(c)} R.`,
       action: { q1: 'Avant chaque entrée, vérifie que c’est bien une prise de liquidité valide selon les règles écrites dans l’onglet Setup.', q2: 'Attends la clôture de la bougie de confirmation : pas de confirmation, pas de trade.', q3: 'Place ton stop au moment même de l’entrée (ordre OCO) et ne le recule jamais.', q4: 'Calcule ta taille avec le calculateur avant chaque trade : jamais plus que le risque prévu.', q5: 'Pose ton TP et ton SL à l’entrée, puis ne touche plus au trade.', q6: `Trade uniquement pendant tes horaires (${windowsTxt()}) : mets une alarme à la fin de chaque session.`, q7: 'Après une perte ou un gros gain, pause de 30 minutes loin de l’écran avant tout nouveau trade.' }[q.id] || 'Écris cette règle sur un post-it devant ton écran et vérifie-la avant de cliquer.' }));
   (cfg().mistakes || []).map((m) => [m, list.filter((t) => (t.mistakes || []).includes(m.id))]).filter(([, l]) => l.length >= 2 && tot(l) < 0).sort((a, b) => tot(a[1]) - tot(b[1])).slice(0, 2)
-    .forEach(([m, l]) => add({ lvl: 'neg', tag: 'Erreur', n: l.length, gain: -tot(l), title: `« ${m.name} » : ${fmtR(tot(l))} sur ${l.length} trades`, text: `${fmtR(exp(l))} par trade quand tu fais cette erreur.`,
+    .forEach(([m, l]) => add({ lvl: 'neg', tag: 'Erreur', n: l.length, gain: -tot(l), title: `« ${esc(m.name)} » : ${fmtR(tot(l))} sur ${l.length} trades`, text: `${fmtR(exp(l))} par trade quand tu fais cette erreur.`,
       action: { tot: 'Attends la clôture de la bougie de confirmation avant d’entrer.', tard: 'Si le prix est parti sans toi, laisse filer : un trade raté ne coûte rien.', stop: 'Ton stop est posé à l’entrée et ne recule jamais. Ordre OCO dès l’entrée.', sortie: 'Pose ton take profit dès l’entrée et ne touche plus au trade.', taille: 'Calcule ta taille avec le calculateur avant chaque trade, sans exception.', revenge: 'Après une perte : pause de 30 minutes loin de l’écran.', horsplan: 'Pas de setup « Prise de liquidité » valide = pas de trade.' }[m.id] || 'Note précisément ce qui a déclenché cette erreur dans ton journal du jour.' }));
   // 6. Gestion des trades
   const wins = list.filter((t) => t.result === 'Gain'), small = wins.filter((t) => R(t) < 1), bigL = list.filter((t) => t.result === 'Perte' && R(t) < -1.15), be = list.filter((t) => t.result === 'BE');
@@ -2265,8 +2267,8 @@ function vNews() {
     <section class="panel news-panel"><div class="panel-h"><h2>Actualités</h2><button class="btn sm" data-a="news-refresh">${newsLoading ? 'Chargement…' : 'Actualiser'}</button></div>
       <div class="tabs2 news-tabs">${tags.map(([v, l]) => `<button class="${newsTag === v ? 'on' : ''}" data-a="news-tag" data-v="${v}">${l}</button>`).join('')}</div>
       ${newsErr ? `<div class="warn-box">${newsErr}</div>` : ''}
-      ${items.length ? `<div class="news-list">${items.map((n) => `<a class="news-item" href="${esc(n.link)}" target="_blank" rel="noopener noreferrer">
-          ${n.img ? `<img src="${esc(n.img)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
+      ${items.length ? `<div class="news-list">${items.map((n) => `<a class="news-item" href="${esc(safeUrl(n.link))}" target="_blank" rel="noopener noreferrer">
+          ${safeUrl(n.img) ? `<img src="${esc(safeUrl(n.img))}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}
           <div class="grow"><div class="t">${esc(n.title)}</div><div class="s">${esc(n.src)} · ${ago(n.t)}${(n.tags || []).includes('geants') ? ' · <span class="accent-t">9 géants</span>' : ''}</div></div></a>`).join('')}</div>`
         : `<p class="empty">${newsLoading ? 'Chargement des actualités…' : sb ? 'Aucune actualité dans cette catégorie.' : 'Les actualités nécessitent la synchronisation.'}</p>`}
       ${news ? `<p class="small muted" style="margin-top:8px">Mis à jour ${ago(news.at)} · sources : FinancialJuice (en anglais, en direct), Investing.com, Google Actualités.</p>` : ''}</section>
