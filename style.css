@@ -551,6 +551,7 @@ body:has(.sheet-wrap:not([hidden])){overflow:hidden}
 @media (min-width:1000px){.strip{display:none}}
 
 /* Trading */
+.trow .grow{flex:1 1 130px;overflow-wrap:anywhere}
 .eq .k{font-size:14px;font-weight:600;color:var(--muted)}
 .eq-v{font-family:var(--f-num);font-size:clamp(46px,14vw,64px);font-weight:800;letter-spacing:-.04em;line-height:1.05;font-variant-numeric:tabular-nums}
 .eq p{margin:4px 0 12px}

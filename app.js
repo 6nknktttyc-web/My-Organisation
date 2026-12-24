@@ -2290,7 +2290,7 @@ function mktBanner(here) {
   const soon = mktEvents(1).filter((x) => x.imp === 'fort' || x.kind === 'info'); if (!soon.length) return '';
   const g = groupBy(soon, (x) => x.date);
   return `<div class="banner mkt-banner">${g.map(([d, l]) => `<b>${daysUntil(d) === 0 ? 'Aujourd’hui' : 'Demain'} :</b> ${l.map((x) => `${esc(x.name)}${x.at ? ' à ' + hm(x.at) : ''}`).join(' · ')}`).join('<br>')}
-    <span class="small">Forte volatilité possible sur MNQ, MES et MYM : adapte ton risque ou reste à l’écart pendant l’annonce.</span>
+    ${soon.some((x) => x.imp === 'fort' && x.kind !== 'info') ? '<span class="small">Forte volatilité possible sur MNQ, MES et MYM : adapte ton risque ou reste à l’écart pendant l’annonce.</span>' : ''}
     ${here ? '' : '<button class="btn sm" data-a="sub" data-k="trading" data-v="news">Voir les news</button>'}</div>`;
 }
 
