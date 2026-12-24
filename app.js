@@ -117,7 +117,7 @@ const VACANCES = [
 function vacOf(date) {
   const mode = cfg().planMode || 'auto';
   if (mode === 'normal') return null;
-  if (mode === 'vacances') return 'Planning vacances (forcé)';
+  if (mode === 'vacances') return 'Planning vacances';
   const d = typeof date === 'string' ? date : iso(date), v = VACANCES.find(([a, b]) => d >= a && d <= b);
   return v ? v[2] : null;
 }
@@ -236,7 +236,10 @@ let S = emptyS();
 let sb = null, user = null, mode = 'loading', loaded = false;
 let edtAuto = {}, edtFetchedAt = null, edtError = '';
 try { const c = JSON.parse(lsGet('edt-cache') || 'null'); if (c && c.weeks) { edtAuto = c.weeks; edtFetchedAt = c.at; } } catch (e) {}
-const queue = {}, failed = {};
+const queue = {};
+let pend = {}; // modifications pas encore confirmées par Supabase, gardées sur l'appareil : { 'coll/id': { c, id, d, at } }
+const savePend = () => lsSet('pend-' + user.id, JSON.stringify(pend));
+const loadPend = () => { try { pend = JSON.parse(lsGet('pend-' + user.id)) || {}; } catch (e) { pend = {}; } };
 
 const cfg = () => S.config.main || FALLBACK;
 const cacheKey = () => 'cache-' + (user ? user.id : 'local');
@@ -246,7 +249,6 @@ function saveCache() { if (saveT) return; saveK = cacheKey(); saveT = setTimeout
 function saveNow() { if (!saveT) return; clearTimeout(saveT); saveT = 0; lsSet(saveK, JSON.stringify(S)); }
 addEventListener('pagehide', saveNow);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
-const early = []; // modifications faites avant la connexion à Supabase (affichage depuis la copie locale)
 function loadCache() {
   S = emptyS();
   try { const d = JSON.parse(lsGet(cacheKey())); if (d && d.config) COLLS.forEach((c) => { S[c] = d[c] || {}; }); } catch (e) {}
@@ -254,17 +256,20 @@ function loadCache() {
 
 function put(c, id, data) {
   S[c] = { ...S[c], [id]: data };
-  saveCache(); scheduleRender();
-  if (sb && user) enqueue(c, id, data); else if (user && mode === 'loading') early.push([c, id, data]);
+  saveCache(); scheduleRender(); send(c, id, data);
 }
 function del(c, id) {
   const n = { ...S[c] }; delete n[id]; S[c] = n;
-  saveCache(); scheduleRender();
-  if (sb && user) enqueue(c, id, null); else if (user && mode === 'loading') early.push([c, id, null]);
+  saveCache(); scheduleRender(); send(c, id, null);
+}
+function send(c, id, d) {
+  if (!user) return;
+  pend[c + '/' + id] = { c, id, d, at: Date.now() }; savePend();
+  if (sb) enqueue(c, id, d);
 }
 function enqueue(c, id, data) {
   const k = c + '/' + id, e = queue[k] || (queue[k] = { busy: false, next: undefined });
-  e.next = data; delete failed[k];
+  e.next = data;
   if (!e.busy) flush(k, c, id);
 }
 async function flush(k, c, id) {
@@ -274,47 +279,73 @@ async function flush(k, c, id) {
     const res = d === null
       ? await sb.from('docs').delete().match({ user_id: user.id, coll: c, id })
       : await sb.from('docs').upsert({ user_id: user.id, coll: c, id, data: d, updated_at: new Date().toISOString() });
-    if (res.error) { failed[k] = { c, id, d }; setSync('offline'); }
-    else if (mode === 'offline' && !Object.keys(failed).length) setSync('sync');
+    if (res.error) { setSync('offline'); continue; }
+    if (!user) break;
+    if (pend[k] && e.next === undefined) { delete pend[k]; savePend(); }
+    if (mode === 'offline' && !Object.keys(pend).length) setSync('sync');
   }
   e.busy = false;
 }
-function retryFailed() { Object.values(failed).forEach(({ c, id, d }) => enqueue(c, id, d)); }
-addEventListener('online', retryFailed);
-setInterval(() => { if (Object.keys(failed).length) retryFailed(); }, 30000);
-function setCfg(mut) { const c = clone(cfg()); mut(c); put('config', 'main', c); }
+/* Renvoie ce qui n'est pas parti. Si un autre appareil a modifié la même fiche plus tard, c'est sa version qui gagne. */
+async function retryPend() {
+  const l = Object.values(pend); if (!sb || !user || !l.length) return;
+  const { data: au } = await sb.auth.getSession(); if (!au.session) return;
+  const { data, error } = await sb.from('docs').select('coll,id,updated_at').in('id', [...new Set(l.map((p) => p.id))]);
+  if (error || !user) return;
+  const newer = Object.fromEntries(data.map((x) => [x.coll + '/' + x.id, Date.parse(x.updated_at)]));
+  let dropped = false;
+  l.forEach((p) => {
+    const k = p.c + '/' + p.id, e = queue[k];
+    if (pend[k] !== p || (e && e.busy)) return;
+    if (newer[k] > p.at) { delete pend[k]; dropped = true; return; }
+    enqueue(p.c, p.id, p.d); if (p.c === 'tasks') syncReminder(p.id, p.d);
+  });
+  if (dropped) { savePend(); if (sessionLoaded) loadAll(); }
+}
+const reconnect = () => { if (!sb || !user || !navigator.onLine) return; if (mode === 'offline' && !sessionLoaded) openSession(); else retryPend(); };
+addEventListener('online', reconnect);
+setInterval(reconnect, 30000);
+function setCfg(mut) {
+  // Sans la vraie configuration (premier lancement hors connexion), on n'écrit rien : elle serait remplacée par celle par défaut.
+  if (!S.config.main && mode !== 'local') { toast('Reconnecte-toi à Internet pour faire cette modification.'); return; }
+  const c = clone(cfg()); mut(c); put('config', 'main', c);
+}
 
 async function initStore() {
   if (!APP.supabaseUrl || !APP.supabaseKey) { mode = 'local'; loadCache(); afterLoad(); return; }
   // Affichage immédiat de la dernière copie connue, pendant que Supabase se charge.
   const last0 = lsGet('last-user');
-  if (last0) { user = { id: last0 }; loadCache(); if (S.config.main) { loaded = true; render(); } }
+  if (last0) { user = { id: last0 }; loadPend(); loadCache(); if (S.config.main) { loaded = true; render(); } }
   if (!window.supabase) await new Promise((res) => {
     const s = document.getElementById('sb-js'); if (!s) { res(); return; }
     s.addEventListener('load', res); s.addEventListener('error', res); setTimeout(res, 10000);
   });
   if (!window.supabase) {
     // Hors connexion au démarrage : on affiche la dernière copie connue.
-    const last = lsGet('last-user'); if (last) user = { id: last };
-    mode = 'offline'; loadCache(); afterLoad(); return;
+    mode = 'offline'; afterLoad(); return;
   }
   sb = window.supabase.createClient(APP.supabaseUrl, APP.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true } });
-  const { data } = await sb.auth.getSession();
-  if (!data.session) { user = null; loaded = false; S = emptyS(); early.length = 0; showLogin(); return; }
-  await startSession(data.session.user);
+  await openSession();
+}
+async function openSession() {
+  const { data, error } = await sb.auth.getSession();
+  if (data.session) { await startSession(data.session.user); return; }
+  // Pas de réseau pour renouveler la connexion : on garde les données de l'appareil au lieu de l'écran de connexion.
+  if (user && (!navigator.onLine || (error && error.name === 'AuthRetryableFetchError'))) { mode = 'offline'; afterLoad(); return; }
+  user = null; loaded = false; S = emptyS(); pend = {}; showLogin();
 }
 async function startSession(u) {
   const pre = loaded && user && user.id === u.id; // déjà affiché depuis la copie locale
   user = u; lsSet('last-user', u.id);
-  if (!pre) { early.length = 0; loadCache(); }
+  if (!pre) { loadPend(); loadCache(); }
   mode = 'sync'; setSync(); if (S.config.main) { loaded = true; render(); }
-  early.splice(0).forEach(([c, id, d]) => enqueue(c, id, d));
+  await retryPend();
   await loadAll();
   subscribe();
   loadEdt(); loadGcal();
 }
 async function loadAll() {
-  const fresh = emptyS(); const step = 1000;
+  const fresh = emptyS(), step = 1000, before = { ...pend };
   for (let from = 0; ; from += step) {
     const { data, error } = await sb.from('docs').select('coll,id,data').range(from, from + step - 1);
     if (error) { setSync('offline'); toast('Connexion impossible : affichage des données enregistrées sur cet appareil.'); afterLoad(); return; }
@@ -322,11 +353,7 @@ async function loadAll() {
     if (data.length < step) break;
   }
   // Une écriture encore en route vers Supabase garde sa valeur locale (sinon elle reviendrait à l'ancienne valeur).
-  Object.keys(queue).concat(Object.keys(failed)).forEach((k) => {
-    const e = queue[k]; if (!failed[k] && !(e && (e.busy || e.next !== undefined))) return;
-    const i = k.indexOf('/'), c = k.slice(0, i), id = k.slice(i + 1); if (!fresh[c]) return;
-    if (S[c] && S[c][id] !== undefined) fresh[c][id] = S[c][id]; else delete fresh[c][id];
-  });
+  Object.values({ ...before, ...pend }).forEach(({ c, id, d }) => { if (!fresh[c]) return; if (d === null) delete fresh[c][id]; else fresh[c][id] = d; });
   lastLoad = Date.now();
   const same = loaded && JSON.stringify(fresh) === JSON.stringify(S);
   S = fresh;
@@ -335,10 +362,11 @@ async function loadAll() {
 }
 let lastLoad = 0, sessionLoaded = false;
 function afterLoad() {
-  if (!S.config.main) put('config', 'main', defaultConfig());
+  const live = mode === 'sync' || mode === 'local'; // jamais de configuration par défaut écrite hors connexion
+  if (!S.config.main) { if (live) put('config', 'main', defaultConfig()); }
   else if ((S.config.main.version || 0) < 8) put('config', 'main', upgradeConfig(S.config.main));
-  loaded = true; setSync(); render(); autoTasks();
-  if (mode === 'sync' || mode === 'local') { addBench1210(); tagLiquidite(); addPoids62(); backtestAvant20(); vacMuscu(); addLowerUpper(); fixSigns(); syncCpi(); }
+  loaded = true; setSync(); render(); if (S.config.main) autoTasks();
+  if (live) { addBench1210(); tagLiquidite(); addPoids62(); backtestAvant20(); vacMuscu(); addLowerUpper(); fixSigns(); syncCpi(); }
 }
 /* Bench press de la séance Push du 12 octobre 2026 (35 kg × 12, 40 × 6, 40 × 4), ajouté une seule fois. */
 function addBench1210() {
@@ -406,6 +434,7 @@ function tagLiquidite() {
   setCfg((c) => { c.done = (c.done || []).concat('setup-liquidite'); });
 }
 function subscribe() {
+  if (subscribe.on === user.id) return; subscribe.on = user.id;
   const apply = (p) => {
     if (p.eventType === 'DELETE') {
       const o = p.old || {};
@@ -423,7 +452,7 @@ function subscribe() {
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'docs', filter: 'user_id=eq.' + user.id }, apply)
     .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'docs' }, apply)
     .subscribe();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && user && Date.now() - lastLoad > 30e3) { loadAll(); loadEdt(); loadGcal(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && user && sessionLoaded && Date.now() - lastLoad > 30e3) { loadAll(); loadEdt(); loadGcal(); } });
 }
 function setSync(m) {
   if (m) mode = m;
@@ -440,14 +469,13 @@ function showLogin(err) {
     <form class="panel" id="login-form"><label>E-mail<input id="lg-email" type="email" autocomplete="username" required></label>
       <label>Mot de passe<input id="lg-pass" type="password" autocomplete="current-password" minlength="6" required></label>
       <p class="err" id="lg-err">${esc(err || '')}</p>
-      <button class="btn primary block" type="submit">Se connecter</button>
-      <button class="btn block" type="button" data-a="signup">Créer mon compte</button></form></div>`;
+      <button class="btn primary block" type="submit">Se connecter</button></form></div>`;
 }
-async function doAuth(signup) {
+async function doAuth() {
   const email = $('#lg-email').value.trim(), password = $('#lg-pass').value;
   if (!email || password.length < 6) { $('#lg-err').textContent = 'Indique ton e-mail et un mot de passe de 6 caractères minimum.'; return; }
-  $('#lg-err').textContent = signup ? 'Création du compte…' : 'Connexion…';
-  const { data, error } = signup ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
+  $('#lg-err').textContent = 'Connexion…';
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
   if (error) {
     const m = /invalid login/i.test(error.message) ? 'E-mail ou mot de passe incorrect.' : /not confirmed/i.test(error.message) ? 'Confirme d’abord ton e-mail (lien reçu par mail).' : /signups not allowed/i.test(error.message) ? 'La création de comptes est désactivée.' : error.message;
     $('#lg-err').textContent = m; return;
@@ -849,16 +877,16 @@ function render() {
     $$('#view .subnav').forEach((box) => { const on = $('.on', box); if (on) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2; });
     bindCharts();
   }
-  tick(); renderRest();
+  tick(); renderRest(); $('#nav').style.setProperty('--i', Object.keys(views).indexOf(tab));
   if (tab === 'jour' || tab === 'trading') setTimeout(() => loadNews(false), 0);
 }
 const seg2 = (key, cur, opts) => `<div class="tabs2" role="tablist">${opts.map(([v, l]) => `<button class="${cur === v ? 'on' : ''}" data-a="sub" data-k="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
 const hero = (eyebrow, title, right = '') => `<section class="hero"><div class="hero-t"><p class="eyebrow">${eyebrow}</p><h1>${title}</h1></div>${right}</section>`;
 const subnav = (key, cur, opts) => `<div class="subnav">${seg2(key, cur, opts)}</div>`;
-function animateView() { const v = $('#view'); v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); }
+function animateView() { const v = $('#view'); v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); clearTimeout(animateView.t); animateView.t = setTimeout(() => v.classList.remove('enter'), 1500); }
 
 function goalBars(monday, withPlanned) {
-  const done = weekMinutes(monday), planned = plannedMinutes();
+  const done = weekMinutes(monday), planned = plannedMinutes(planKey(addDays(monday, 2)));
   const list = cfg().activities.filter((a) => a.target > 0);
   if (!list.length) return '<p class="empty">Aucun objectif défini (Plus → Réglages).</p>';
   return list.map((a) => {
@@ -901,31 +929,54 @@ function taskRow(t) {
 }
 function examsList(days) {
   const ex = upcomingExams(days);
-  if (!ex.length) return '<p class="empty">Aucun devoir prévu dans les 3 prochaines semaines.</p>';
+  if (!ex.length) return '<p class="empty">Aucun devoir à venir.</p>';
   return ex.map((e) => { const d = daysUntil(iso(new Date(e.start)));
     return `<div class="item"><span class="chip ${d <= 3 ? 'neg' : d <= 7 ? 'warn' : ''} countdown">J-${d}</span><span class="grow"><b>${esc(examSubject(e))}</b><div class="small muted">${cap(fmtD(new Date(e.start), { weekday: 'long', day: 'numeric', month: 'long' }))} · ${hm(e.start)}${e.loc ? ' · ' + esc(e.loc) : ''}</div></span></div>`; }).join('');
 }
 
 /* ---------- Jour ---------- */
+const itemTitle = (i) => (i.kind === 'edt' ? i.e.title : i.kind === 'gcal' ? i.g.title || 'Événement' : act(i.b.activityId).name);
+const itemSub = (i) => (i.kind === 'edt' ? i.e.loc : i.kind === 'gcal' ? i.g.loc : i.b.title) || '';
+/* Carte d'accueil : ciel selon l'heure, activité en cours ou suivante, frise de la journée. */
+function skyCard(now) {
+  const m = now.getHours() * 60 + now.getMinutes(), h = now.getHours(), d = iso(now), items = agenda(now), next = items.find((i) => toMin(i.end) > m);
+  const sky = h < 6 || h >= 21 ? 'nuit' : h < 9 ? 'aube' : h < 17 ? 'jour' : 'soir', cur = next && toMin(next.start) <= m;
+  const from = Math.min(8 * 60, ...items.map((i) => toMin(i.start))), to = Math.max(22 * 60, ...items.map((i) => toMin(i.end)));
+  const x = (v) => (Math.max(0, Math.min(1, (v - from) / (to - from))) * 100).toFixed(2);
+  return `<section class="sky ${sky}" id="sky"><div class="sky-top"><span>${h < 5 || h >= 18 ? 'Bonsoir' : h < 13 ? 'Bonjour' : 'Bon après-midi'}</span>${vacOf(now) ? `<span class="sky-chip">${esc(vacOf(now))}</span>` : ''}</div>
+    <p class="sky-k">${next ? (cur ? `En ce moment · encore ${fmtH(toMin(next.end) - m)}` : `Dans ${fmtH(toMin(next.start) - m)}`) : 'Aujourd’hui'}</p>
+    <h1>${next ? esc(itemTitle(next)) : items.length ? 'Journée terminée' : 'Journée libre'}</h1>
+    <p class="sky-s">${next ? `${next.start} – ${next.end}${itemSub(next) ? ' · ' + esc(itemSub(next)) : ''}` : items.length ? 'Plus rien de prévu, profite.' : 'Rien de prévu, profite.'}</p>
+    <div class="sky-line" role="img" aria-label="Frise de la journée, il est ${hm(now)}">${items.map((i) => `<span class="${i.kind === 'block' && blockSession(i.b.id, d) ? 'ok' : ''} ${i === next && cur ? 'cur' : ''}" style="left:${x(toMin(i.start))}%;width:${(x(toMin(i.end)) - x(toMin(i.start))).toFixed(2)}%"></span>`).join('')}<i style="left:${x(m)}%"></i></div>
+    <div class="sky-h"><span>${pad(Math.floor(from / 60))}h</span><b>${hm(now)}</b><span>${pad(Math.floor(to / 60))}h</span></div></section>`;
+}
+/* Anneaux d'objectifs : un par activité (4 au plus dans le dessin, toutes dans la liste). */
+function rings(monday) {
+  const done = weekMinutes(monday), list = cfg().activities.filter((a) => a.target > 0);
+  if (!list.length) return '<p class="empty">Aucun objectif défini (Plus → Réglages).</p>';
+  const f = (a) => Math.min(1, (done[a.id] || 0) / (a.target * 60));
+  return `<div class="rings"><svg viewBox="0 0 140 140" aria-hidden="true">${list.slice(0, 4).map((a, i) => { const c = `cx="70" cy="70" r="${62 - i * 15}" fill="none" stroke="${a.color}" stroke-width="12"`;
+    return `<circle ${c} opacity=".2"/>${f(a) ? `<circle class="ring" ${c} stroke-linecap="round" pathLength="100" stroke-dasharray="${(f(a) * 100).toFixed(1)} 100" transform="rotate(-90 70 70)"/>` : ''}`; }).join('')}</svg>
+    <div class="ring-l">${list.map((a) => `<div><span class="row"><span class="dot" style="background:${a.color}"></span>${esc(a.name)}</span><b class="mono">${fmtH(done[a.id] || 0)}<span class="muted"> / ${num(a.target, 1)}h</span></b></div>`).join('')}</div></div>`;
+}
 function vJour() {
   const now = new Date(), today = iso(now), nowMin = now.getHours() * 60 + now.getMinutes();
-  const items = agenda(now), next = items.find((i) => toMin(i.end) > nowMin);
+  const items = agenda(now);
   const doneMin = sum(items.filter((i) => i.kind === 'block' && blockSession(i.b.id, today)).map((i) => blockMin(i.b)));
   const tr = tradesOn(today), rDay = sum(tr.map((t) => t.rr)), R = cfg().rules, limitHit = tr.length >= R.maxTrades || rDay <= -R.maxLossR;
   const soon = iso(addDays(now, 3));
   const tasks = tasksList().filter((t) => !t.done && t.due && t.due <= soon).sort((a, b) => a.due.localeCompare(b.due));
   const manual = (weekDoc(iso(mondayOf(now))).sessions || []).filter((s) => s.date === today && !s.blockId);
-  const nextTitle = next ? (next.kind === 'edt' ? next.e.title : act(next.b.activityId).name) : null;
-  const sunday = now.getDay() === 0, reviewed = !!S.reviews[iso(mondayOf(now))];
-  return `${hero(next ? (toMin(next.start) <= nowMin ? 'En ce moment' : 'Ensuite · ' + next.start) : 'Aujourd’hui', next ? esc(nextTitle) : 'Plus rien de prévu, profite.',
-      edtInfo() ? '' : '<button class="btn" data-a="goto-edt">Connecter mon emploi du temps</button>').replace('</h1>', `</h1><p class="muted">${next ? `${next.start}–${next.end}${next.kind === 'edt' && next.e.loc ? ' · ' + esc(next.e.loc) : next.kind === 'block' && next.b.title ? ' · ' + esc(next.b.title) : ''}` : `${items.length} créneau(x) aujourd’hui`}</p>`)}
+  const sunday = now.getDay() === 0, reviewed = !!S.reviews[iso(mondayOf(now))], dr = draft();
+  return `${skyCard(now)}
     ${gcalAllDayLine(now)}
-    ${vacOf(now) ? `<div class="banner"><b>${esc(vacOf(now))}</b> : planning vacances aujourd’hui.</div>` : ''}
+    ${edtInfo() ? '' : '<div class="banner">Ton emploi du temps n’est pas relié.<button class="btn sm primary" data-a="goto-edt">Connecter</button></div>'}
     ${sunday && !reviewed ? '<div class="banner"><b>C’est dimanche :</b> prends 10 minutes pour faire ta revue de la semaine.<button class="btn sm primary" data-a="goto-review">Faire ma revue</button></div>' : ''}
-    ${draft() ? `<div class="banner">Séance <b>${esc(draft().name)}</b> en cours.<button class="btn sm primary" data-a="goto-seance">Reprendre</button></div>` : ''}
+    ${dr ? `<div class="banner"><span class="grow">Séance <b>${esc(dr.name)}</b> ${draftOld(dr) ? 'commencée le ' + fmtD(new Date(dr.startedAt), { day: 'numeric', month: 'long' }) : 'en cours'}</span><button class="btn sm primary" data-a="goto-seance">Reprendre</button></div>` : ''}
   <div class="grid">
-    <section class="panel"><div class="panel-h"><h2>Programme du jour</h2><span class="small muted">${fmtH(doneMin)} de perso cochées</span></div>
-      ${items.length ? items.map((i) => agRow(i, now)).join('') : '<p class="empty">Rien de prévu aujourd’hui.</p>'}</section>
+    <section class="panel"><div class="panel-h"><h2>Programme du jour</h2>${doneMin ? `<span class="chip pos">${fmtH(doneMin)} faites</span>` : ''}</div>
+      ${items.length ? items.map((i) => agRow(i, now).replace('class="ag', `class="ag ${toMin(i.end) <= nowMin ? 'past' : toMin(i.start) <= nowMin ? 'now' : ''}`)).join('') : '<p class="empty">Rien de prévu aujourd’hui.</p>'}</section>
+    <section class="panel"><h2>Ma semaine</h2>${rings(mondayOf(now))}</section>
     <section class="panel"><div class="panel-h"><h2>Trading du jour</h2><span class="chip ${limitHit ? 'neg' : 'pos'}">${limitHit ? 'Limite atteinte' : 'Dans les règles'}</span></div>
       <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
         <div class="kpi"><div class="k">Trades</div><div class="v">${tr.length}<span class="small muted"> / ${R.maxTrades}</span></div></div>
@@ -939,7 +990,6 @@ function vJour() {
     <section class="panel"><h2 style="margin-bottom:6px">À faire bientôt</h2>
       ${tasks.length ? tasks.map(taskRow).join('') : '<p class="empty">Aucune échéance dans les 3 prochains jours.</p>'}
       <div class="row" style="margin-top:10px"><input id="quick-task" class="grow" style="width:auto" placeholder="Tâche pour aujourd’hui…"><button class="btn" data-a="quick-task">Ajouter</button></div></section>
-    <section class="panel"><h2>Objectifs de la semaine</h2>${goalBars(mondayOf(now), false)}</section>
   </div>`;
 }
 function vChrono(manual) {
@@ -963,7 +1013,7 @@ function vSemaine() {
   const monday = addDays(mondayOf(new Date()), weekOffset * 7), todayIso = iso(new Date()), info = edtInfo();
   const cols = DAYS.map((name, i) => {
     const date = addDays(monday, i), d = iso(date), items = agenda(date);
-    return `<div class="day ${d === todayIso ? 'today' : ''}"><div class="day-h"><b>${name} ${date.getDate()}</b><span class="small muted mono">${fmtH(sum(items.filter((x) => x.kind !== 'gcal').map((x) => toMin(x.end) - toMin(x.start))))}</span></div>
+    return `<div class="day ${d === todayIso ? 'today' : ''}" id="day-${d}"><div class="day-h"><b>${name} ${date.getDate()}</b><span class="small muted mono">${fmtH(sum(items.filter((x) => x.kind !== 'gcal').map((x) => toMin(x.end) - toMin(x.start))))}</span></div>
       ${gcalOn(date).filter((g) => g.allDay).map((g) => `<div class="ev-allday">${esc(g.title || 'Événement')}</div>`).join('')}
       ${items.map((x) => {
         if (x.kind === 'gcal') return `<div class="ev gcal"><div class="tm">${x.start}–${x.end}</div><div class="n">${esc(x.g.title || 'Événement')}</div>${x.g.loc ? `<div class="s">${esc(x.g.loc)}</div>` : ''}</div>`;
@@ -975,18 +1025,23 @@ function vSemaine() {
       }).join('')}
       <button class="add-blk" data-a="blk-new" data-day="${i}" data-key="${planKey(date)}">+ Créneau${vacOf(date) ? ' vacances' : ' perso'}</button></div>`;
   }).join('');
+  const strip = DAYS.map((name, i) => {
+    const date = addDays(monday, i), d = iso(date), cols = [...new Set(agenda(date).map((x) => (x.kind === 'block' ? act(x.b.activityId).color : x.kind === 'gcal' ? 'var(--gcal)' : 'var(--cours)')))].slice(0, 4);
+    return `<button class="${d === todayIso ? 'on' : ''}" data-a="day-jump" data-d="${d}" aria-label="${name} ${date.getDate()}"><span>${name.slice(0, 3)}</span><b>${date.getDate()}</b><i>${cols.map((c) => `<u style="background:${c}"></u>`).join('')}</i></button>`;
+  }).join('');
   const vac = vacOf(addDays(monday, 2)) || vacOf(monday), mode = cfg().planMode || 'auto';
   const planned = plannedMinutes(vac ? 'vacBlocks' : 'blocks');
   const tips = cfg().activities.filter((a) => a.target > 0).map((a) => {
     const p = planned[a.id] || 0, gap = a.target * 60 - p;
     return gap > 1 ? `<div class="warn-box"><b>${esc(a.name)}</b> : ${fmtH(p)} planifiées pour ${num(a.target, 1)}h visées, il manque ${fmtH(gap)}.</div>` : `<div class="ok-box"><b>${esc(a.name)}</b> : ${fmtH(p)} planifiées, objectif couvert.</div>`;
   }).join('');
-  return `<div class="week-nav"><button class="btn" data-a="wk" data-v="-1" aria-label="Semaine précédente">←</button><button class="btn" data-a="wk" data-v="0">Aujourd’hui</button><button class="btn" data-a="wk" data-v="1" aria-label="Semaine suivante">→</button>
-      <h2 style="margin-left:6px">Semaine du ${fmtD(monday, { day: 'numeric', month: 'long' })}</h2></div>
+  const sun = addDays(monday, 6), sameM = sun.getMonth() === monday.getMonth();
+  return `<div class="week-nav wk-h"><h1 class="grow">${fmtD(monday, sameM ? { day: 'numeric' } : { day: 'numeric', month: 'short' })} – ${fmtD(sun, { day: 'numeric', month: sameM ? 'long' : 'short' })}</h1><button class="icon-round" data-a="wk" data-v="-1" aria-label="Semaine précédente">←</button>${weekOffset ? '<button class="btn sm" data-a="wk" data-v="0">Auj.</button>' : ''}<button class="icon-round" data-a="wk" data-v="1" aria-label="Semaine suivante">→</button></div>
     ${edtDoc(iso(monday)) ? `<p class="small muted">Cours : <b class="mono">${fmtH(edtMinutes(monday))}</b> cette semaine${info ? ` · ${info.auto ? 'mis à jour automatiquement' : 'importé'} le ${fmtD(new Date(info.last), { day: 'numeric', month: 'short' })} à ${hm(info.last)}` : ''}. Tes créneaux perso se répètent chaque semaine.</p>`
-      : `<div class="banner">Pas de cours pour cette semaine.<button class="btn sm" data-a="goto-edt">Emploi du temps</button></div>`}
-    <div class="banner ${vac ? '' : 'plan-normal'}"><span><b>${vac ? esc(vac) : 'Semaine de cours'}</b> · planning ${vac ? 'vacances' : 'normal'}${mode === 'auto' ? ' (automatique, vacances scolaires zone A)' : ' (choisi à la main)'}</span>
+      : vac ? '' : `<div class="banner">Pas de cours pour cette semaine.<button class="btn sm" data-a="goto-edt">Emploi du temps</button></div>`}
+    <div class="banner ${vac ? '' : 'plan-normal'}"><span><b>${vac ? esc(vac) : 'Semaine de cours'}</b> · planning ${vac ? 'vacances' : 'normal'}${mode === 'auto' ? ' (automatique)' : ' (choisi à la main)'}</span>
       <div class="tabs2">${[['auto', 'Auto'], ['normal', 'Normal'], ['vacances', 'Vacances']].map(([v, l]) => `<button class="${mode === v ? 'on' : ''}" data-a="plan-mode" data-v="${v}">${l}</button>`).join('')}</div></div>
+    <div class="strip">${strip}</div>
     <div class="week">${cols}</div>
     ${vac ? '<p class="small muted">Les créneaux affichés sont ceux de ton planning vacances : touche-les pour les modifier. <button class="btn sm" data-a="vac-reset">Remettre le planning vacances par défaut</button></p>' : ''}
     <section class="panel" style="margin-top:16px"><h2>Équilibre de ta semaine ${vac ? 'de vacances' : 'type'}</h2>${tips || '<p class="empty">Aucun objectif défini.</p>'}</section>`;
@@ -994,8 +1049,8 @@ function vSemaine() {
 
 /* ---------- Trading ---------- */
 function vTrading() {
-  const s = sub.trading, titles = { dash: 'Tableau de bord', news: 'News & annonces', journal: 'Journal quotidien', trades: 'Mes trades', stats: 'Rapports', coach: 'Coach : analyse et conseils', playbook: 'Mon setup', calc: 'Taille de position' };
-  return `${hero('Trading · MNQ, MES, MYM', titles[s], '<button class="btn primary" data-a="tf-new">+ Nouveau trade</button>')}
+  const s = sub.trading, titles = { dash: 'Tableau de bord', news: 'News & annonces', journal: 'Journal quotidien', trades: 'Mes trades', stats: 'Rapports', coach: 'Mon coach', playbook: 'Mon setup', calc: 'Taille de position' };
+  return `${hero('Trading · MNQ, MES, MYM', titles[s], '<button class="btn primary" data-a="tf-new">+ Trade</button>')}
     ${subnav('trading', s, [['dash', 'Tableau de bord'], ['news', 'News'], ['journal', 'Journal'], ['trades', 'Trades'], ['stats', 'Rapports'], ['coach', 'Coach'], ['playbook', 'Setup'], ['calc', 'Calculateur']])}
     ${s === 'news' ? '' : mktBanner()}
     ${{ dash: vDash, news: vNews, journal: vCal, trades: vJournal, stats: vStats, coach: vCoach, playbook: vPlaybook, calc: vCalc }[s]()}`;
@@ -1064,7 +1119,7 @@ function vStats() {
   }).join('');
   const pts = [{ v: 0, tip: 'Départ' }]; let cum = 0;
   list.forEach((t, i) => { cum += Number(t.rr) || 0; pts.push({ v: cum, label: t.date, tip: `Trade n° ${i + 1} · ${fmtD(parseIso(t.date), { day: 'numeric', month: 'short', year: '2-digit' })} ${t.time}<br>${esc(TREND_L[t.trend] || '')} · ${fmtR(t.rr)}<br><b>Cumul ${fmtR(cum)}</b>` }); });
-  return `<div class="row" style="margin-bottom:12px;justify-content:space-between">
+  return `<div class="row filters">
     <div class="chips">${pChip('all', 'Tout')}${pChip('90', '3 mois')}${pChip('30', '30 jours')}${pChip('month', 'Ce mois-ci')}<button class="chip accent" data-a="recap">Carte récap</button></div>
     <div class="row"><select id="f-trend" style="width:auto"><option value="">Toutes tendances</option>${TRENDS.map(([v, l]) => `<option value="${v}" ${fTrend === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <select id="f-order" style="width:auto"><option value="">Long + Short</option><option value="Long" ${fOrder === 'Long' ? 'selected' : ''}>Long</option><option value="Short" ${fOrder === 'Short' ? 'selected' : ''}>Short</option></select>
@@ -1347,7 +1402,7 @@ function filteredTrades(withPeriod) {
 }
 function dashFilters(withPeriod) {
   const pChip = (v, l) => `<button class="chip ${period === v ? 'on' : ''}" data-a="st-period" data-v="${v}">${l}</button>`;
-  return `<div class="row" style="margin-bottom:12px;justify-content:space-between">
+  return `<div class="row filters">
     <div class="row">${seg2('unit', tUnit, [['R', 'En R'], ['$', 'En $']])}${withPeriod ? `<div class="chips">${pChip('all', 'Tout')}${pChip('90', '3 mois')}${pChip('30', '30 jours')}${pChip('month', 'Ce mois-ci')}</div>` : ''}</div>
     <div class="row"><select id="f-source" style="width:auto"><option value="">Réel + backtest</option><option value="reel" ${fSource === 'reel' ? 'selected' : ''}>Réel</option><option value="backtest" ${fSource === 'backtest' ? 'selected' : ''}>Backtest</option></select>
     <select id="f-asset" style="width:auto"><option value="">Tous les actifs</option>${Object.keys(ASSETS).map((k) => `<option value="${k}" ${fAsset === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
@@ -1390,17 +1445,19 @@ function radarSvg(axes) {
   </svg>`;
 }
 function barsSvg(days) {
-  const W = 680, H = 210, P = { l: 56, r: 10, t: 12, b: 28 }, n = days.length;
+  const W = chartW(), H = 210, P = { l: 56, r: 10, t: 12, b: 28 }, n = days.length;
   let lo = Math.min(0, ...days.map((d) => d.v)), hi = Math.max(0, ...days.map((d) => d.v)); if (hi === lo) hi = lo + 1;
   const ticks = niceTicks(lo, hi, 4); lo = ticks[0]; hi = ticks[ticks.length - 1];
   const step = (W - P.l - P.r) / n, bw = Math.max(2, Math.min(26, step * 0.7));
   const x = (i) => P.l + step * (i + 0.5), y = (v) => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo));
-  return `<div class="chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Résultat par jour">
+  charts.days = { W, pts: days.map((d, i) => ({ x: x(i), y: y(d.v), tip: `${fmtD(parseIso(d.date), { weekday: 'short', day: 'numeric', month: 'short', year: '2-digit' })}<br><b>${fmtU(d.v)}</b> · ${d.n} trade${d.n > 1 ? 's' : ''}` })) };
+  return `<div class="chart"><svg id="days" viewBox="0 0 ${W} ${H}" role="img" aria-label="Résultat par jour">
     ${ticks.map((t) => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)" ${t === 0 ? '' : 'stroke-dasharray="2 4"'}/><text x="${P.l - 8}" y="${y(t) + 4}" text-anchor="end">${fmtU(t).replace(' R', '')}</text>`).join('')}
     ${days.map((d, i) => { const top = Math.min(y(d.v), y(0)), h = Math.max(1, Math.abs(y(d.v) - y(0)));
-      return `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${d.v >= 0 ? 'var(--pos)' : 'var(--neg)'}"><title>${fmtD(parseIso(d.date), { weekday: 'short', day: 'numeric', month: 'short', year: '2-digit' })} : ${fmtU(d.v)} (${d.n} trade${d.n > 1 ? 's' : ''})</title></rect>`; }).join('')}
+      return `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${d.v >= 0 ? 'var(--pos)' : 'var(--neg)'}"/>`; }).join('')}
     <text x="${P.l}" y="${H - 8}">${fmtD(parseIso(days[0].date), { day: 'numeric', month: 'short', year: '2-digit' })}</text>
-    <text x="${W - P.r}" y="${H - 8}" text-anchor="end">${fmtD(parseIso(days[n - 1].date), { day: 'numeric', month: 'short', year: '2-digit' })}</text></svg></div>`;
+    <text x="${W - P.r}" y="${H - 8}" text-anchor="end">${fmtD(parseIso(days[n - 1].date), { day: 'numeric', month: 'short', year: '2-digit' })}</text>
+    <line class="guide" x1="0" x2="0" y1="${P.t}" y2="${H - P.b}" stroke="var(--ink-2)" stroke-width="1" visibility="hidden"/><circle class="hdot" r="4" fill="var(--ink)" stroke="var(--surface-solid)" stroke-width="2" visibility="hidden"/></svg></div>`;
 }
 function vDash() {
   const raw = filteredTrades(true), list = inUnit(raw), missing = raw.length - list.length;
@@ -1412,20 +1469,20 @@ function vDash() {
   return `${accountsStrip()}${dashFilters(true)}
   ${missing && tUnit === '$' ? `<div class="banner">${missing} trade(s) sans montant en $ ne sont pas comptés : indique les points ou le P&L en $ dans le trade.</div>` : ''}
   ${!list.length ? '<section class="panel"><p class="empty">Aucun trade avec un montant en $. Passe en R ou complète tes trades.</p></section>' : `<div class="stack">
+    <section class="panel eq ${st.total < 0 ? 'down' : ''}"><div class="k">Résultat net</div><div class="eq-v ${rCls(st.total)}">${fmtU(st.total)}</div><p class="small muted">${st.n} trade${st.n > 1 ? 's' : ''} · ${fmtU(st.exp)} par trade</p>${lineChart('eq', pts, { fmt: fmtU, zero: true, color: st.total < 0 ? 'var(--neg)' : 'var(--pos)' })}</section>
     <div class="kpis">
-      <div class="kpi"><div class="k">Résultat net</div><div class="v ${rCls(st.total)}">${fmtU(st.total)}</div><div class="d">${st.n} trades</div></div>
       <div class="kpi"><div class="k">Trades gagnants</div><div class="v">${pct(st.winrate)}</div><div class="d">${st.wins} G · ${st.losses} P · ${st.be} BE</div></div>
       <div class="kpi"><div class="k">Jours gagnants</div><div class="v">${pct(days.length ? green / days.length : null)}</div><div class="d">${green} / ${days.length} jours</div></div>
       <div class="kpi"><div class="k">Profit factor</div><div class="v">${st.pf == null ? '–' : st.pf === Infinity ? '∞' : num(st.pf)}</div><div class="d">gains / pertes</div></div>
-      <div class="kpi"><div class="k">Gain moy. / perte moy.</div><div class="v">${ratio == null ? '–' : num(ratio)}</div><div class="d">${st.avgWin == null ? '–' : fmtU(st.avgWin)} / ${st.avgLoss == null ? '–' : fmtU(st.avgLoss)}</div></div>
-      <div class="kpi"><div class="k">Espérance</div><div class="v ${rCls(st.exp)}">${fmtU(st.exp)}</div><div class="d">par trade</div></div></div>
+      <div class="kpi"><div class="k">Gain / perte moy.</div><div class="v">${ratio == null ? '–' : num(ratio)}</div><div class="d">${st.avgWin == null ? '–' : fmtU(st.avgWin)} / ${st.avgLoss == null ? '–' : fmtU(st.avgLoss)}</div></div>
+      <div class="kpi"><div class="k">Pire creux</div><div class="v">${fmtU(-st.dd)}</div><div class="d">depuis un sommet</div></div>
+      <div class="kpi"><div class="k">Plan suivi</div><div class="v">${pct(st.plan)}</div><div class="d">${st.plan == null ? 'pas encore noté' : 'en moyenne'}</div></div></div>
     <div class="grid">
       <section class="panel"><div class="panel-h"><h2>Mon score de trading</h2><span class="small muted">sur 100</span></div>
         ${sc ? `<div class="score-wrap"><div class="big ${sc.score >= 60 ? 'pos-t' : sc.score >= 40 ? '' : 'neg-t'}">${sc.score}</div>${radarSvg(sc.axes)}</div>
         <div class="tbl-wrap"><table>${sc.axes.map((a) => `<tr><td>${a[0]}</td><td class="n">${a[2]}</td><td class="n">${Math.round(a[1] * 100)}/100</td></tr>`).join('')}</table></div>` : '<p class="empty">Il faut au moins 5 trades pour calculer ton score.</p>'}</section>
-      <section class="panel"><div class="panel-h"><h2>Résultat par jour</h2><span class="small muted">survole une barre</span></div>${barsSvg(days)}</section>
+      <section class="panel"><div class="panel-h"><h2>Résultat par jour</h2></div>${barsSvg(days)}</section>
     </div>
-    <section class="panel"><div class="panel-h"><h2>Courbe cumulée</h2><span class="small muted">Survole ou touche la courbe</span></div>${lineChart('eq', pts, { fmt: fmtU, zero: true })}</section>
     ${(() => { const cs = coach(raw, tradesSorted()).filter((c) => c.lvl === 'neg').sort((a, b) => b.gain - a.gain).slice(0, 3);
       return cs.length ? `<section class="panel"><div class="panel-h"><h2>Conseils du coach</h2><button class="btn sm" data-a="sub" data-k="trading" data-v="coach">Analyse complète</button></div>${cs.map((c, i) => `<div class="prio"><span class="prio-n">${i + 1}</span><div><b>${c.title}</b><p class="small" style="margin:2px 0 0">${c.action}</p></div></div>`).join('')}</section>` : ''; })()}
     ${eventsPanel()}
@@ -1482,7 +1539,7 @@ function vPlaybook() {
   const all = tradesSorted(), setups = cfg().setups || [];
   const card = (s) => { const l = all.filter((t) => t.setup === s.id), st = tstats(l);
     return `<section class="panel"><div class="ex-card-h"><input data-setup-name="${s.id}" value="${esc(s.name)}" class="grow" aria-label="Nom du setup"><button class="icon-btn" data-a="setup-del" data-id="${s.id}" aria-label="Supprimer">✕</button></div>
-      <div class="kpis" style="grid-template-columns:repeat(4,1fr);margin:10px 0"><div class="kpi"><div class="k">Trades</div><div class="v">${st.n}</div></div><div class="kpi"><div class="k">Winrate</div><div class="v">${pct(st.winrate)}</div></div>
+      <div class="kpis" style="grid-template-columns:1fr 1fr;margin:10px 0"><div class="kpi"><div class="k">Trades</div><div class="v">${st.n}</div></div><div class="kpi"><div class="k">Winrate</div><div class="v">${pct(st.winrate)}</div></div>
         <div class="kpi"><div class="k">Total</div><div class="v ${rCls(st.total)}">${fmtR(st.total)}</div></div><div class="kpi"><div class="k">R/trade</div><div class="v ${rCls(st.exp)}">${st.n ? fmtR(st.exp) : '–'}</div></div></div>
       <label>Mes règles pour ce setup (conditions d’entrée, stop, objectif)<textarea data-setup-rules="${s.id}" placeholder="ex : cassure du plus haut de l’ouverture, retest validé en 1 min, stop sous le retest, objectif 2R">${esc(s.rules || '')}</textarea></label></section>`; };
   const none = all.filter((t) => !t.setup || !setupName(t.setup));
@@ -1503,7 +1560,7 @@ function vConfluences(all) {
     <p class="small muted" style="margin-top:2px">À l’étape 2 d’un trade, tu coches les confluences présentes. Note sur 10 = points cochés ÷ ${Number(k.max) || max} × 10, arrondie.</p>
     ${cfg().gradeScale ? `<div class="scale-grid"><label>Score pour 10/10<input type="number" min="1" data-cfg="gradeScale.max" value="${k.max}"></label><label>Trade valide dès<input type="number" min="0" max="10" data-cfg="gradeScale.trade" value="${k.trade}"></label>
       <label>A+ dès<input type="number" min="0" max="10" data-cfg="gradeScale.ap" value="${k.ap}"></label><label>A dès<input type="number" min="0" max="10" data-cfg="gradeScale.a" value="${k.a}"></label><label>B dès<input type="number" min="0" max="10" data-cfg="gradeScale.b" value="${k.b}"></label><label>C dès<input type="number" min="0" max="10" data-cfg="gradeScale.c" value="${k.c}"></label></div>` : `<p class="small muted"><b>A+</b> dès ${k.ap}, <b>A</b> dès ${k.a}, <b>B</b> dès ${k.b}, sinon <b>C</b>.</p>`}
-    <div class="kpis" style="grid-template-columns:repeat(${gradesList().length},1fr);margin:10px 0">${rows}</div>
+    <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(86px,1fr));margin:10px 0">${rows}</div>
     <p class="small muted" style="margin:0 0 8px">R par trade et winrate selon la note${graded.length ? '' : ' (aucun trade noté pour l’instant)'}.</p>
     ${L.map((c) => `<div class="qrow q3"><input data-conf-name="${c.id}" value="${esc(c.name)}" aria-label="Confluence"><input data-conf-pts="${c.id}" type="number" min="0" step="1" value="${Number(c.pts) || 0}" style="width:64px" aria-label="Points"><button class="icon-btn" data-a="conf-del" data-id="${c.id}" aria-label="Retirer">✕</button></div>`).join('')}
     <div class="qrow q3"><input id="conf-new" placeholder="Nouvelle confluence"><input id="conf-pts" type="number" min="0" step="1" value="1" style="width:64px" aria-label="Points"><button class="icon-btn" data-a="conf-add" aria-label="Ajouter" style="color:var(--accent)">＋</button></div></section>`;
@@ -1608,8 +1665,10 @@ function niceTicks(lo, hi, count) {
   if (out[out.length - 1] < hi) out.push(out[out.length - 1] + step);
   return out;
 }
-function lineChart(id, pts, { fmt, zero }) {
-  const W = 680, H = 230, P = { l: 52, r: 16, t: 14, b: 28 };
+/* Largeur adaptée à l'écran : le texte des graphiques reste lisible sur téléphone. */
+const chartW = () => Math.max(290, Math.min(680, innerWidth - 74));
+function lineChart(id, pts, { fmt, zero, color = 'var(--accent)' }) {
+  const W = chartW(), H = 230, P = { l: 52, r: 16, t: 14, b: 28 };
   const vs = pts.map((p) => p.v);
   let lo = Math.min(...vs), hi = Math.max(...vs);
   if (zero) { lo = Math.min(0, lo); hi = Math.max(0, hi); }
@@ -1623,11 +1682,11 @@ function lineChart(id, pts, { fmt, zero }) {
   const firstL = pts.find((p) => p.label), lastL = [...pts].reverse().find((p) => p.label);
   return `<div class="chart"><svg id="${id}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Courbe, valeur finale ${fmt(last.v)}">
     ${ticks.map((t) => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)" stroke-width="1" ${t === 0 && zero ? '' : 'stroke-dasharray="2 4"'}/><text x="${P.l - 8}" y="${y(t) + 4}" text-anchor="end">${fmt(t).replace(' R', '')}</text>`).join('')}
-    <defs><linearGradient id="g-${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".22"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs><path d="${area}" fill="url(#g-${id})"/><path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${x(pts.length - 1)}" cy="${y(last.v)}" r="4.5" fill="var(--accent)" stroke="var(--surface-solid)" stroke-width="2"/>
+    <defs><linearGradient id="g-${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".22"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs><path d="${area}" fill="url(#g-${id})"/><path class="draw" pathLength="1" d="${line}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${x(pts.length - 1)}" cy="${y(last.v)}" r="4.5" fill="${color}" stroke="var(--surface-solid)" stroke-width="2"/>
     ${firstL ? `<text x="${P.l}" y="${H - 8}">${fmtD(parseIso(firstL.label), { day: 'numeric', month: 'short', year: '2-digit' })}</text>` : ''}
     ${lastL ? `<text x="${W - P.r}" y="${H - 8}" text-anchor="end">${fmtD(parseIso(lastL.label), { day: 'numeric', month: 'short', year: '2-digit' })}</text>` : ''}
-    <line class="guide" x1="0" x2="0" y1="${P.t}" y2="${H - P.b}" stroke="var(--ink-2)" stroke-width="1" visibility="hidden"/><circle class="hdot" r="5" fill="var(--accent)" stroke="var(--surface-solid)" stroke-width="2" visibility="hidden"/></svg></div>`;
+    <line class="guide" x1="0" x2="0" y1="${P.t}" y2="${H - P.b}" stroke="var(--ink-2)" stroke-width="1" visibility="hidden"/><circle class="hdot" r="5" fill="${color}" stroke="var(--surface-solid)" stroke-width="2" visibility="hidden"/></svg></div>`;
 }
 function bindCharts() {
   const tip = $('#tip');
@@ -1650,6 +1709,7 @@ function bindCharts() {
 
 /* ---------- Muscu ---------- */
 const draft = () => localDraft || S.config.draft || null;
+const draftOld = (d) => d.startedAt && Date.now() - d.startedAt > 5 * 3600e3;
 function vMuscu() {
   const s = sub.muscu, d = draft();
   return `${hero('Musculation', d && s === 'seance' ? esc(d.name || 'Séance en cours') : { seance: 'Ma séance', historique: 'Historique', progression: 'Progression', poids: 'Poids de corps', exercices: 'Exercices & programmes' }[s])}
@@ -1657,8 +1717,13 @@ function vMuscu() {
     ${{ seance: vSeance, historique: vHisto, progression: vProg, poids: vPoids, exercices: vExos }[s]()}`;
 }
 function startPanel() {
-  return `<section class="panel"><h2>Commencer une séance</h2><p class="small muted">Les séries sont pré-remplies avec ta dernière performance : corrige-les et coche chaque série terminée pour lancer le repos.</p>
-    <div class="seg" style="margin-top:8px">${cfg().templates.map((t) => `<button data-a="wk-start" data-id="${t.id}">${esc(t.name)}</button>`).join('')}<button data-a="wk-start" data-id="">Séance libre</button></div></section>`;
+  const ws = workoutsSorted(), mon = mondayOf(new Date()), n = ws.filter((w) => w.date >= iso(mon)).length;
+  return `<section class="panel"><div class="panel-h"><h2>Cette semaine</h2><span class="small muted">${n} séance${n > 1 ? 's' : ''}</span></div>
+      <div class="wk-dots">${DAYS.map((x, i) => { const d = iso(addDays(mon, i)), w = ws.find((y) => y.date === d); return `<div class="${w ? 'on' : ''} ${d === iso(new Date()) ? 'today' : ''}" aria-label="${x}${w ? ' : ' + esc(w.name) : ''}"><b>${w ? '✓' : ''}</b><span>${x[0]}</span></div>`; }).join('')}</div></section>
+    <section class="panel"><h2>Commencer une séance</h2><div class="tiles">${cfg().templates.map((t) => {
+      const last = ws.find((w) => w.name === t.name), ago = last ? -daysUntil(last.date) : null, mus = [...new Set(t.exIds.map((id) => (exDef(id) || {}).group).filter(Boolean))].slice(0, 3).join(', ');
+      return `<button class="tile" data-a="wk-start" data-id="${t.id}"><b>${esc(t.name)}</b><span>${esc(mus)}</span><small>${ago == null ? `${t.exIds.length} exercices` : ago <= 0 ? 'aujourd’hui' : ago === 1 ? 'hier' : `il y a ${ago} jours`}</small></button>`; }).join('')}
+      <button class="tile free" data-a="wk-start" data-id=""><b>Séance libre</b><span>Choisis tes exercices</span></button></div></section>`;
 }
 function vSeance() {
   const d = draft();
@@ -2112,7 +2177,7 @@ function openFinish() {
     ${prs.length ? `<div class="ok-box"><b>Record${prs.length > 1 ? 's' : ''} battu${prs.length > 1 ? 's' : ''} !</b><br>${prs.join('<br>')}</div>` : ''}
     ${odd.length ? `<div class="warn-box"><b>Vérifie ces charges</b> (faute de frappe ?)<br>${odd.join('<br>')}<br><span class="small">Corrige-les dans la séance avant d’enregistrer, ou enregistre si c’est voulu.</span></div>` : ''}
     <div class="stack" style="gap:10px;margin-top:10px">
-    <label>Durée (minutes)<input id="fin-min" type="number" min="1" inputmode="numeric" value="${d.duration || Math.min(mins, 240)}"></label>
+    <label>Durée (minutes)<input id="fin-min" type="number" min="1" inputmode="numeric" value="${d.duration || (draftOld(d) ? 60 : Math.min(mins, 240))}"></label>
     <label style="flex-direction:row;align-items:center;gap:8px;color:var(--ink)"><input id="fin-count" type="checkbox" style="width:auto" ${d.editId ? '' : 'checked'}> Ajouter ce temps à mon objectif de musculation</label></div>
     <p class="err" id="fin-err"></p><div class="sheet-actions"><span class="grow"></span><button class="btn" data-a="close">Annuler</button><button class="btn primary" data-a="fin-save">Enregistrer</button></div>`);
 }
@@ -2317,8 +2382,7 @@ const A = {
   close: () => closeSheet(),
   'confirm-yes': () => { const f = confirmFn; closeSheet(); if (f) f(); },
   sub: (el) => { if (el.dataset.k === 'unit') { tUnit = el.dataset.v; lsSet('tunit', tUnit); render(); return; } sub[el.dataset.k] = el.dataset.v; lsSet('sub-' + el.dataset.k, el.dataset.v); render(); animateView(); },
-  signup: () => doAuth(true),
-  logout: () => askConfirm('Te déconnecter de cet appareil ?', 'Se déconnecter', async () => { saveNow(); await sb.auth.signOut(); user = null; loaded = false; sessionLoaded = false; S = emptyS(); showLogin(); }),
+  logout: () => askConfirm('Te déconnecter de cet appareil ?', 'Se déconnecter', async () => { saveNow(); await sb.auth.signOut(); user = null; loaded = false; sessionLoaded = false; S = emptyS(); pend = {}; showLogin(); }),
   theme: () => { const cur = lsGet('theme') || 'auto', nxt = cur === 'auto' ? 'dark' : cur === 'dark' ? 'light' : 'auto'; applyTheme(nxt); toast({ auto: 'Thème automatique', dark: 'Thème sombre', light: 'Thème clair' }[nxt]); },
   'theme-set': (el) => { applyTheme(el.dataset.v); render(); },
   'goto-edt': () => { tab = 'plus'; sub.plus = 'reglages'; render(); setTimeout(() => { const e = $('#edt-settings'); if (e) e.scrollIntoView({ behavior: 'smooth' }); }, 30); },
@@ -2326,6 +2390,7 @@ const A = {
   'goto-review': () => { tab = 'plus'; sub.plus = 'revue'; reviewOffset = 0; render(); scrollTo(0, 0); },
 
   wk: (el) => { const v = Number(el.dataset.v); weekOffset = v === 0 ? 0 : weekOffset + v; render(); },
+  'day-jump': (el) => { const e = document.getElementById('day-' + el.dataset.d); if (e) e.scrollIntoView({ behavior: 'smooth' }); },
   'blk-new': (el) => openBlock(null, Number(el.dataset.day), el.dataset.key),
   'blk-edit': (el) => openBlock(el.dataset.id),
   'blk-save': () => {
@@ -2599,11 +2664,12 @@ function applyTheme(v) {
 document.addEventListener('click', (e) => {
   const nav = e.target.closest('#nav [data-tab]');
   if (nav) { tab = nav.dataset.tab; lsSet('tab', tab); render(); animateView(); scrollTo(0, 0); return; }
-  if (e.target.id === 'sheet-wrap') { closeSheet(); return; }
+  // Un trade ou une note en cours de saisie ne se ferme pas d'un toucher à côté.
+  if (e.target.id === 'sheet-wrap') { if (!sheet || sheet.saved || !['trade', 'day'].includes(sheet.kind)) closeSheet(); return; }
   const el = e.target.closest('[data-a]');
   if (el && A[el.dataset.a]) { e.preventDefault(); A[el.dataset.a](el, e); }
 });
-document.addEventListener('submit', (e) => { if (e.target.id === 'login-form') { e.preventDefault(); doAuth(false); } });
+document.addEventListener('submit', (e) => { if (e.target.id === 'login-form') { e.preventDefault(); doAuth(); } });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#sheet-wrap').hidden) closeSheet();
   if (e.key !== 'Enter' || e.target.tagName === 'TEXTAREA') return;
@@ -2679,7 +2745,8 @@ document.addEventListener('focusout', () => { setTimeout(() => { if (pendingRend
 let handling = false;
 function tick() {
   if (document.hidden || !loaded) return;
-  const t = cfg().timer, c = $('#clock');
+  const t = cfg().timer, c = $('#clock'), sky = $('#sky'), min = hm(Date.now());
+  if (sky && tick.min !== min) { tick.min = min; sky.outerHTML = skyCard(new Date()); }
   if (t) {
     const el = Date.now() - t.start;
     if (t.mode === 'pomo' || t.mode === 'pause') {
@@ -2698,7 +2765,7 @@ function tick() {
     } else if (c) c.textContent = hms(el);
   }
   const w = $('#wk-clock'), d = draft();
-  if (w && d) w.textContent = d.editId ? (d.duration ? fmtH(d.duration) : '–') : d.startedAt ? hms(Date.now() - d.startedAt) : '–';
+  if (w && d) w.textContent = d.editId ? (d.duration ? fmtH(d.duration) : '–') : draftOld(d) ? 'commencée le ' + fmtD(new Date(d.startedAt), { day: 'numeric', month: 'long' }) : d.startedAt ? hms(Date.now() - d.startedAt) : '–';
   if (rest) {
     if (!rest.beeped && Date.now() >= rest.end) { rest.beeped = true; beep(3); if (document.visibilityState === 'visible') cancelRestPush(); }
     renderRest();
