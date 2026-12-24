@@ -1057,7 +1057,7 @@ function vTrading() {
 }
 function tradeRow(t) {
   const sc = t.planScore;
-  return `<button class="trow" data-a="tf-open" data-id="${t.id}"><span class="mono small muted">${t.time}</span><span class="chip mono">${assetOf(t)}</span><span class="chip">${t.order === 'Long' ? '↑ Long' : '↓ Short'}</span>${gradeChip(t)}${(t.photos || []).length ? `<span class="chip" title="Photos">${t.photos.length} photo${t.photos.length > 1 ? 's' : ''}</span>` : ''}${t.source === 'backtest' ? '<span class="chip warn">Backtest</span>' : ''}
+  return `<button class="trow" data-a="tf-open" data-id="${t.id}"><span class="mono small muted">${t.time}</span><span class="chip mono">${assetOf(t)}</span><span class="chip">${t.order === 'Long' ? '↑ Long' : t.order === 'Short' ? '↓ Short' : 'Sens ?'}</span>${gradeChip(t)}${(t.photos || []).length ? `<span class="chip" title="Photos">${t.photos.length} photo${t.photos.length > 1 ? 's' : ''}</span>` : ''}${t.source === 'backtest' ? '<span class="chip warn">Backtest</span>' : ''}
     <span class="grow">${t.setup && setupName(t.setup) ? `<b>${esc(setupName(t.setup))}</b> · ` : ''}${esc(TREND_L[t.trend] || '–')}${t.emotion ? `<span class="muted small"> · ${esc(t.emotion)}</span>` : ''}${(t.mistakes || []).length ? `<span class="small neg-t"> · ${t.mistakes.length} erreur${t.mistakes.length > 1 ? 's' : ''}</span>` : ''}</span>
     ${t.needsComment && !t.note ? '<span class="chip warn">à commenter</span>' : ''}${sc == null ? '' : `<span class="chip ${sc === 1 ? 'pos' : sc >= 0.7 ? 'warn' : 'neg'}">plan ${pct(sc)}</span>`}<span class="r ${rCls(t.rr)}">${fmtR(t.rr)}${pnlOf(t) != null ? `<span class="small muted" style="display:block;font-weight:400">${fmtUSD(pnlOf(t))}</span>` : ''}</span></button>`;
 }
@@ -1601,6 +1601,7 @@ function accProgress(a) {
 }
 const payoutsOf = (a) => (a.payouts || []).slice().sort((x, y) => (x.date < y.date ? 1 : -1));
 function accMeter(a) {
+  if (a.closed) return '<p class="small muted" style="margin:6px 0 0">Compte terminé, gardé pour l’historique.</p>';
   const p = accProgress(a);
   if (a.phase === 'funded') {
     const pos = payoutsOf(a), tot = sum(pos.map((x) => Number(x.amount) || 0));
@@ -1613,7 +1614,7 @@ function accMeter(a) {
     <p class="small muted" style="margin:4px 0 0">${fmtMoney(p.size)} → ${fmtMoney(p.target)} · ${p.made >= 0 ? '+' : '−'}${fmtMoney(Math.abs(p.made))} sur ${fmtMoney(p.goal)}</p></div>`;
 }
 function accountsStrip() {
-  const accs = cfg().accounts || []; if (!accs.length) return '';
+  const accs = (cfg().accounts || []).filter((a) => !a.closed); if (!accs.length) return '';
   return `<div class="acc-strip">${accs.map((a) => `<div class="acc-mini"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><b class="grow" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</b><span class="chip ${a.phase === 'funded' ? 'pos' : ''}">${a.phase === 'funded' ? 'Funded' : 'Évaluation'}</span></div>
     <div class="acc-bal">${fmtMoney(a.balance)}</div>${accMeter(a)}</div>`).join('')}
     <button class="acc-mini acc-manage" data-a="sub" data-k="trading" data-v="calc"><span>Gérer mes comptes</span><small class="muted">solde, risque, funded, retraits</small></button></div>`;
@@ -2076,7 +2077,7 @@ function renderTrade() {
         <div class="fl"><span class="lbl">Après ta sortie, le prix a-t-il atteint ton objectif ?</span>${seg('after', [['oui', 'Oui'], ['non', 'Non'], ['', 'Je ne sais pas']])}</div>
         <p class="small muted" style="margin:4px 0 0">Ça sert au rapport « Stop et break-even » : savoir si ton stop est trop serré ou si tu sors à BE trop tôt.</p></div>` : ''}
       ${(cfg().setups || []).length > 1 ? `<div class="fl"><span class="lbl">Setup (playbook)</span>${seg('setup', [['', 'Aucun'], ...cfg().setups.map((x) => [x.id, esc(x.name)])])}</div>` : ''}
-      ${(cfg().accounts || []).length > 1 ? `<div class="fl"><span class="lbl">Compte</span>${seg('account', cfg().accounts.map((x) => [x.id, esc(x.name)]))}</div>` : ''}
+      ${(cfg().accounts || []).length > 1 ? `<div class="fl"><span class="lbl">Compte</span>${seg('account', cfg().accounts.filter((x) => !x.closed || x.id === t.account).map((x) => [x.id, esc(x.name)]))}</div>` : ''}
       <p class="small muted" id="tf-pnl">${pnlText(t)}</p>
       <div class="fl"><span class="lbl">Photos du graphique</span>${photoStrip(t.photos, true)}
         ${sb ? `<label class="btn sm" style="margin-top:8px">${sheet.uploading ? 'Envoi en cours…' : '+ Ajouter une photo'}<input type="file" id="tf-photo-input" accept="image/*" multiple hidden></label>` : '<p class="small muted">Les photos nécessitent la synchronisation.</p>'}</div>
@@ -2091,7 +2092,7 @@ function renderTrade() {
       ${cfg().questions.map((q, i) => `<div class="q"><p>${i + 1}. ${esc(q.text)}</p><div class="seg yn"><button class="${t.answers[q.id] === true ? 'on yes' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="1">Oui</button><button class="${t.answers[q.id] === false ? 'on no' : ''}" data-a="tf-ans" data-q="${q.id}" data-v="0">Non</button></div></div>`).join('')}
       <div class="fl"><span class="lbl">Erreurs commises (facultatif)</span><div class="chips">${(cfg().mistakes || []).map((m) => `<button class="chip ${t.mistakes.includes(m.id) ? 'on' : ''}" data-a="tf-mistake" data-v="${m.id}">${esc(m.name)}</button>`).join('')}</div></div>
       <div class="fl"><span class="lbl">Ton état émotionnel pendant le trade</span><div class="chips">${EMOTIONS.map((e) => `<button class="chip ${t.emotion === e ? 'on' : ''}" data-a="tf-set" data-k="emotion" data-v="${e}">${e}</button>`).join('')}</div></div>
-      ${t.autoNote ? `<div class="ok-box small"><b>Ajouté automatiquement depuis Tradovate.</b> ${esc(t.autoNote)}<br>Ajoute ton commentaire ci-dessous et coche « Prise de liquidité Bookmap » si tu l’avais : il sera recopié dans TradeFlow.</div>` : ''}
+      ${t.autoNote && !t.fromTradovate ? `<div class="ok-box small"><b>Importé de ton historique.</b> ${esc(t.autoNote)}</div>` : t.autoNote ? `<div class="ok-box small"><b>Ajouté automatiquement depuis Tradovate.</b> ${esc(t.autoNote)}<br>Ajoute ton commentaire ci-dessous et coche « Prise de liquidité Bookmap » si tu l’avais : il sera recopié dans TradeFlow.</div>` : ''}
       <label>Note (ce que tu as vu, ce que tu retiens)<textarea id="tf-note">${esc(t.note || '')}</textarea></label><p class="err">${esc(sheet.err)}</p>
       <div class="sheet-actions"><button class="btn" data-a="tf-back">Retour</button><span class="grow"></span><button class="btn primary" data-a="tf-save">Enregistrer le trade</button></div>`);
   } else {
@@ -2532,7 +2533,7 @@ const A = {
     const id = sheet.id || sheet.tradeId || uid(), isNew = !sheet.id && !S.trades[id];
     // Garde les infos ajoutées automatiquement (Tradovate, TradeFlow) qui ne sont pas dans le formulaire.
     const prev = S.trades[id] || {}, keep = {};
-    ['autoNote', 'fromTradovate', 'fromTradeFlow', 'tradeflow', 'noteSynced'].forEach((k) => { if (prev[k] !== undefined) keep[k] = prev[k]; });
+    ['autoNote', 'fromTradovate', 'fromTradeFlow', 'tradeflow', 'noteSynced', 'imported'].forEach((k) => { if (prev[k] !== undefined) keep[k] = prev[k]; });
     if (prev.needsComment) keep.needsComment = !doc.note;
     put('trades', id, { ...keep, ...doc });
     sheet.balNote = '';
